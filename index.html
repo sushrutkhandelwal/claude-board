@@ -439,7 +439,10 @@
 <script>
 "use strict";
 const PREVIEW_EL = document.getElementById("preview-data");
-const SNAP = PREVIEW_EL ? JSON.parse(PREVIEW_EL.textContent) : null;
+let SNAP = PREVIEW_EL ? JSON.parse(PREVIEW_EL.textContent) : null;
+// Demo copies (README screenshots, the animation) look like a live board and can be fed new data.
+const DEMO = !!(SNAP && SNAP.demo);
+if (DEMO) window.demoUpdate = next => { SNAP = { ...SNAP, ...next }; load(); };
 const T0 = Date.now();
 
 const DAY = 86400;
@@ -725,7 +728,10 @@ function firstLoad() {
   if (!noticed || typeof noticed !== "object") {
     noticed = {};
     for (const s of sessions) noticed[uid(s)] = s.updatedAt;
-    if (SNAP) {  // let the preview show what a new arrival looks like
+    if (DEMO) {
+      for (const id of SNAP.isNew || []) delete noticed[id];
+      for (const id of SNAP.expand || []) expanded.add(id);
+    } else if (SNAP) {  // let the preview show what a new arrival looks like
       sessions.filter(s => NEEDS.includes(s.state) || s.state === "done").sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 2).forEach(s => delete noticed[uid(s)]);
       const d = sessions.filter(s => s.state === "decision").sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -1017,7 +1023,7 @@ function renderChrome(t) {
   else if (!loaded) text = lastOk ? "Scanning sessions…" : "Connecting…";
   else if (problem) { text = "Can't list sessions"; cls = "warn"; }
   else if (t - scannedAt > 30) { text = `Last scan ${agoLong(t - scannedAt)}, may be stuck`; cls = "warn"; }
-  else { const n = sessions.length; text = SNAP ? `Static preview · ${n} sessions` : `${n} session${n === 1 ? "" : "s"} · updated ${agoLong(t - scannedAt)}`; }
+  else { const n = sessions.length; text = SNAP && !DEMO ? `Static preview · ${n} sessions` : `${n} session${n === 1 ? "" : "s"} · updated ${agoLong(t - scannedAt)}`; }
   if (status.textContent !== text) status.textContent = text;
   status.className = cls;
   status.title = scannedAt ? `Last scan ${when(scannedAt)}` : "";

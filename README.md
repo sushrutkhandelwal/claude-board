@@ -1,14 +1,43 @@
 # Claude Board
 
-One page that shows every Claude Code session running on your Mac: which ones are waiting for a decision from you, which are still working, and what each one last did. It refreshes itself every few seconds and can send a desktop notification when a session needs you.
+**One page for every Claude Code session you have running: what needs you, what's working, and one click to the right tab.**
 
-If you keep a lot of terminal tabs open, one Claude Code session per project, you no longer have to visit each tab to see where things stand.
+<p align="center"><img src="media/demo.gif" alt="A session finishes and asks a question. Its card moves to Needs you, a notification appears, and one click opens the right Terminal tab with the question waiting." width="100%"></p>
 
-- **A board of sessions,** grouped into *Needs you*, *Working*, *New reply* and *Idle*.
-- **The decision on the card.** When a session is waiting on you, the card shows the question, the options, which one Claude suggests, and what happens if you do nothing.
-- **One click to the session.** It switches to the exact tab in Terminal or iTerm2, or the exact pane in WezTerm or kitty, and brings VS Code, Cursor, the Claude app and other apps to the front.
-- **Desktop notifications** that arrive even with the page closed. Clicking one opens that session.
+## Why it exists
+
+Running several Claude Code sessions at once is one of the fastest ways to get a lot done: one fixes a bug, another builds a page, a third migrates a database. But every session spends part of its life waiting for you, for an approval, a choice between two options, or a one-word "yes".
+
+<p align="center"><img src="media/problem.png" alt="A Terminal window with twelve tabs, each running Claude Code. Nothing shows which ones are waiting." width="100%"></p>
+
+With a dozen tabs open, nothing tells you which ones are waiting. You find out by clicking through them, or you don't find out, and a session that finished in five minutes sits idle for an hour because its question scrolled out of sight. **The bottleneck stops being Claude and starts being you noticing.**
+
+Claude Board fixes the noticing:
+
+- **See everything at once.** Every session is a card, sorted into *Needs you*, *Working* and *New reply*. Twelve tabs become one glance.
+- **Answer without hunting.** A card shows the actual question: the options, which one Claude suggests, and what happens if you do nothing. You can decide before you even switch.
+- **Jump straight there.** One click opens the exact Terminal tab (or iTerm2 tab, WezTerm or kitty pane, or editor window), with the question waiting.
+- **Get told, don't check.** A desktop notification arrives when a session needs you, even with the page closed. Clicking it takes you to the tab.
+
+The result: sessions spend less time waiting on you, and you spend less time babysitting tabs.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/board-dark.png">
+  <img src="media/board-light.png" alt="The board: three sessions need you (two decisions with their options, one approval), one older decision, and three sessions working.">
+</picture>
+
+## What you get
+
+- **A board of sessions,** grouped into *Needs you*, *Older, still waiting*, *Working*, *New reply* and *Idle*. It updates every few seconds without losing your place.
+- **The decision on the card,** with options, Claude's suggestion and the default. Open a card for the full message.
+- **One click to the session** in Terminal, iTerm2, WezTerm, kitty, VS Code, Cursor, the Claude app and more.
+- **Desktop notifications** that arrive with the page closed. Clicking one opens that session.
+- **Handled and seen.** Clear a decision until the session writes again, so the badge only counts what's new.
 - **A colour and emoji per project,** four themes, keyboard shortcuts and a filter.
+
+<p align="center"><img src="media/decision.png" alt="An opened decision card: the question, two options with the suggested one marked, what Claude would do, and what happens if you do nothing." width="85%"></p>
+
+<p align="center"><img src="media/themes.png" alt="The same board in four themes: Paper, Mist, Graphite and Midnight." width="100%"></p>
 
 It runs entirely on your machine. It reads Claude Code's own session list and transcripts, never changes them, and sends nothing anywhere.
 
@@ -240,6 +269,11 @@ python3 server.py --doctor              # end-to-end check on this machine
 | `server.py` | The local web server, login item install |
 | `index.html` | The page |
 | `switcher.applescript` | Source of the tab switcher helper |
+| `tools/make_media.py`, `tools/demo.py` | The README images and animation, made from fictional sessions: `uv run --with playwright --with pillow python tools/make_media.py` |
 | `tools/make_sample.py` | A static copy of the page with your current sessions, for design work. It contains real session text, so it's written to the ignored `docs/` folder. |
 
 See [AGENTS.md](AGENTS.md) for notes on working on the code.
+
+## License
+
+[MIT](LICENSE).
