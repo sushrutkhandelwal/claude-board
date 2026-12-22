@@ -26,14 +26,24 @@ The result: sessions spend less time waiting on you, and you spend less time bab
   <img src="media/board-light.png" alt="The board in lanes, left to right: sessions that need you with their questions and options, an older decision, the sessions working, and a new reply.">
 </picture>
 
-### Why not just `claude agents`?
+### How it compares
 
-`claude agents` is Claude Code's own list of running sessions, and Claude Board is built on it. What it adds:
+Claude Code has its own ways to keep track of sessions, and so do other apps. Claude Board is for one situation: you run several Claude Code sessions in the terminals and editors you already use, and you want them to stay there.
 
-- **It comes to you.** A notification when a session needs you, even with the page closed, instead of a list you have to remember to check.
-- **The question is on the card,** with its options, not just "waiting".
-- **One click to the exact tab,** in whichever terminal the session runs in.
-- **Nothing to set up in Claude Code.** No hooks and no changes to your Claude settings. It reads what Claude Code already writes, so sessions that were running before you started it show up too.
+| | What it shows | Tells you a session needs you | Answer from it | What it asks of you |
+|---|---|---|---|---|
+| **Agent view** (`claude agents`, a research preview in Claude Code) | Background sessions. A terminal tab appears once you run `/bg` in it | Yes, with the question. Notifies while agent view is open | Yes, from its panel. For a permission prompt, you attach to the session | Run your sessions in the background |
+| **The Claude app** (desktop, web, phone) | Sessions started in the app, plus terminal sessions with Remote Control on | Its session list shows status, and the phone can get push alerts | Yes | Start sessions there, or turn on Remote Control |
+| **[herdr](https://herdr.dev)** | Every agent running inside herdr: Claude Code, Codex and others | Yes, for agents that report their state | Yes, in herdr or from its phone app | Run your agents in herdr's terminals instead of your own |
+| **Claude Board** | Every Claude Code session on your Mac: terminal tabs, editor terminals, tmux and background sessions | Yes, with the question and its options, a plan's first lines, or the exact command. Notifies with the page closed | No, on purpose. One click opens the session's own tab | Nothing. No hooks and no changes to your Claude settings |
+
+Which to pick:
+
+- **Agent view,** if you're happy to run sessions in the background and answer them from one terminal.
+- **herdr,** if you'll move your agents into a new terminal app, especially to run several kinds of agent or answer from your phone.
+- **Claude Board,** if you want to keep Terminal, iTerm2, VS Code or tmux exactly as they are, and see every session on one page.
+
+They also combine. Claude Board is built on `claude agents --json`, which lists every session, including the terminal tabs that agent view leaves out until you background them. Because it only reads what Claude Code already writes, sessions that were running before you started it show up too.
 
 Claude Board is a community project, not made by or affiliated with Anthropic. It runs entirely on your machine, reads Claude Code's session list and transcripts without changing them, sends nothing anywhere, and uses none of your Claude usage.
 
