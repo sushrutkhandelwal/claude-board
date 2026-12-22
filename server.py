@@ -6,6 +6,7 @@
     python3 server.py --port N --no-browser
     python3 server.py --install        # start automatically at login (macOS)
     python3 server.py --uninstall
+    python3 server.py --remote         # open it on your phone too, through Tailscale (--remote off to stop)
     python3 server.py --version
 """
 
@@ -30,10 +31,31 @@ import config
 import doctor
 import hosts
 import notify
+import remote
 import sessions
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "index.html"
+ICONS = HERE / "icons"
+STATIC = {  # path -> (file, type); a fixed list, so nothing else on disk can be read
+    "/icon.svg": (ICONS / "icon.svg", "image/svg+xml"),
+    "/icon-192.png": (ICONS / "icon-192.png", "image/png"),
+    "/icon-512.png": (ICONS / "icon-512.png", "image/png"),
+}
+MANIFEST = json.dumps({  # so "Add to Home screen" on a phone gives it a name, an icon and its own window
+    "name": "Claude Board", "short_name": "Claude Board", "start_url": "/", "scope": "/", "display": "standalone",
+    "background_color": "#f3f1ec", "theme_color": "#f3f1ec",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+              {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+              {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}).encode()
+# Sent by Tailscale or another proxy, never by a browser on this Mac: such a request has to pass the
+# Tailscale check even when it names 127.0.0.1, so a proxy that rewrites the address can't pass as local.
+PROXY_HEADERS = ("Tailscale-User-Login", "Tailscale-User-Name", "X-Forwarded-For", "X-Forwarded-Host",
+                 "X-Forwarded-Proto", "Forwarded")
+# What a phone may do. The rest acts on the Mac itself (switching tabs, System Settings, Mac notifications).
+REMOTE_ACTIONS = {"/api/label", "/api/mute", "/api/refresh"}
 LABEL, AGENT = doctor.LABEL, doctor.AGENT
 LOG = config.LOG
 BROWSER_IDS = {  # browser name from the page -> macOS bundle id (a fixed list, so nothing else reaches `open`)
@@ -139,9 +161,10 @@ def notify_info() -> dict:
             **notify.method()}
 
 
-def make_handler(board: Board, port: int):
+def make_handler(board: Board, port: int, gate: remote.Gate | None = None):
     hosts_ok = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{h}" for h in hosts_ok}
+    gate = gate or remote.Gate()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args) -> None:
@@ -163,15 +186,27 @@ def make_handler(board: Board, port: int):
         def _json(self, payload, status: int = 200) -> None:
             self._send(status, json.dumps(payload).encode(), "application/json")
 
-        def _allowed(self) -> bool:
-            # Only this machine, by name, so other websites can't read it (DNS rebinding).
-            if self.headers.get("Host") not in hosts_ok:
-                self._json({"error": "bad host"}, HTTPStatus.FORBIDDEN)
-                return False
-            return True
+        def _who(self) -> str:
+            """"local", "remote" (your own phone, through Tailscale), or "" after refusing the request."""
+            # This machine, by name, so other websites can't read it (DNS rebinding)...
+            host = self.headers.get("Host") or ""
+            if host in hosts_ok and not any(h in self.headers for h in PROXY_HEADERS):
+                return "local"
+            # ...or this Mac's tailnet name, from one of your phones or tablets, with --remote on. Tailscale
+            # adds the device's address last, after anything the device itself put in the header.
+            device = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+            ok, why = gate.check(host, self.headers.get("Tailscale-User-Login") or "", device)
+            if ok:
+                return "remote"
+            if why and not self.path.startswith("/api/"):
+                self._send(HTTPStatus.FORBIDDEN, why.encode(), "text/plain; charset=utf-8")
+            else:
+                self._json({"error": why or "bad host"}, HTTPStatus.FORBIDDEN)
+            return ""
 
         def do_GET(self) -> None:
-            if not self._allowed():
+            who = self._who()
+            if not who:
                 return
             if self.headers.get("Host", "").startswith("localhost:") and self.path in ("/", "/index.html"):
                 # One address, so what you've marked handled or seen (kept by the browser per address) is in one place.
@@ -186,16 +221,26 @@ def make_handler(board: Board, port: int):
                 board.viewed_at = time.time()
                 data, at, problem = board.get()
                 self._json({"sessions": data, "scannedAt": at, "checkedAt": board.checked(), "now": time.time(),
-                            "problem": problem, "hidden": sessions.hidden, "notify": notify_info()})
+                            "problem": problem, "hidden": sessions.hidden, "notify": notify_info(),
+                            "remote": who == "remote"})
+            elif self.path == "/manifest.webmanifest":
+                self._send(200, MANIFEST, "application/manifest+json")
+            elif self.path in STATIC and STATIC[self.path][0].is_file():
+                self._send(200, STATIC[self.path][0].read_bytes(), STATIC[self.path][1])
             else:
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
-            if not self._allowed():
+            who = self._who()
+            if not who:
                 return
             # Actions must come from this page: same origin, and JSON (which forms can't send).
-            if self.headers.get("Origin") not in origins or not self.headers.get("Content-Type", "").startswith("application/json"):
+            page = origins if who == "local" else {f"https://{self.headers.get('Host')}"}
+            if self.headers.get("Origin") not in page or not self.headers.get("Content-Type", "").startswith("application/json"):
                 self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+                return
+            if who == "remote" and self.path not in REMOTE_ACTIONS:
+                self._json({"error": "That only works on the Mac itself."}, HTTPStatus.FORBIDDEN)
                 return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -380,6 +425,8 @@ def main() -> None:
     parser.add_argument("--doctor", action="store_true", help="check what's working and how to fix what isn't")
     parser.add_argument("--install", action="store_true", help="start automatically at login (macOS)")
     parser.add_argument("--uninstall", action="store_true", help="remove the login item")
+    parser.add_argument("--remote", nargs="?", const="on", choices=["on", "off"],
+                        help="open the board on your phone through Tailscale (off to stop)")
     parser.add_argument("--version", action="version", version=f"Claude Board {config.VERSION}")
     args = parser.parse_args()
     if args.doctor:
@@ -393,6 +440,8 @@ def main() -> None:
         return install(args.port)
     if args.uninstall:
         return uninstall()
+    if args.remote:
+        sys.exit(remote.setup(args.port, args.remote == "on"))
 
     lock = hold_lock(args.port)
     try:

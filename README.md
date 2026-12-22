@@ -53,6 +53,7 @@ Claude Board is a community project, not made by or affiliated with Anthropic. I
 - **The question on the card:** Claude's options when it asks with its question tool, the first lines of a plan waiting for approval, the command it wants to run. With the [optional CLAUDE.md snippet](#better-decision-cards), also which option Claude suggests and what happens if you do nothing.
 - **One click to the session** in Terminal, iTerm2, WezTerm, kitty and tmux. VS Code, Cursor, the Claude app and other apps are brought to the front.
 - **Notifications that arrive with the page closed,** only when a session needs you unless you ask for more. Clicking one opens that session. Mute any session that's too chatty.
+- **On your phone too,** through Tailscale, with each card opening its session in the Claude app. [Optional](#on-your-phone).
 - **Handled and seen.** Clear a decision until the session writes again, so the badge only counts what's new.
 - **A colour and emoji per project,** four themes, keyboard shortcuts and a filter.
 
@@ -177,6 +178,27 @@ Run `python3 server.py --doctor`. The bell menu on the page gives the same guida
 
 If Open can't do everything, the card says what it did instead: for example, when two Terminal tabs have the same title.
 
+## On your phone
+
+The board can open on your phone too, from anywhere, through [Tailscale](https://tailscale.com). Only your own phones and tablets can open it, and nothing is opened to the internet. Tapping a card opens that session in the Claude app, where you can answer it.
+
+<p align="center"><img src="media/phone.png" alt="The board on a phone: a decision card with its question and options, and an Open in Claude app button." width="320"></p>
+
+1. Install Tailscale on the Mac and on your phone, and sign in to both with the same account.
+2. Run `python3 server.py --remote`. The first time, Tailscale may show a link to turn on HTTPS for your tailnet: open it and approve. Then it prints the board's address, such as `https://your-mac.your-tailnet.ts.net:47411/`.
+3. Open that address on your phone, and add it to your home screen.
+
+What to know:
+
+- **Open in Claude app** needs Remote Control on for that session. To turn it on for every session, run `/config` in Claude Code and turn on **Enable Remote Control for all sessions**. A card whose session doesn't have it says *Not on your phone*.
+- **The Claude app** opens these links when it's installed. On Android, if one opens in the browser instead, turn on **Open supported links** under Settings → Apps → Claude → Open by default.
+- **Alerts on your phone** come from Claude Code itself, not from Claude Board: run `/config` and turn on **Push when actions required**.
+- **Who can open it:** iPhones, iPads and Android devices signed in to your Tailscale account, and nothing else. Another computer on your account, such as a laptop or a server, is refused and told how to get in: add its Tailscale name to `remote_devices` in your settings.
+- **From the phone** you see everything, and can label, mute and mark handled. Opening a Terminal tab, notification settings and test notifications only work on the Mac.
+- **Your Mac has to be awake.** While it sleeps, the board and your sessions pause.
+- **If you turn Remote Control off** in a session, its card keeps the link until the session ends, and the Claude app then shows it as offline.
+- **To stop sharing:** `python3 server.py --remote off`.
+
 ## Using the board
 
 | Key | Action |
@@ -243,7 +265,9 @@ These are optional. Put them in `~/.config/claude-board/config.json`:
   "decision_patterns": ["^\\W{0,8}NEED YOUR CALL\\b", "^\\W{0,8}Waiting on you\\b"],
   "questions_are_decisions": true,
   "hide_folders": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-  "editor_opens_folder": false
+  "editor_opens_folder": false,
+  "remote": false,
+  "remote_devices": []
 }
 ```
 
@@ -251,6 +275,8 @@ These are optional. Put them in `~/.config/claude-board/config.json`:
 - `questions_are_decisions: false` stops replies that end in a question from counting as waiting for you.
 - `hide_folders` lists folders whose sessions aren't shown, including folders inside them. `~` works. Use `[]` to show everything.
 - `editor_opens_folder` passes the project folder to VS Code, Cursor and the like, which brings that project's window forward (and opens one if it isn't open).
+- `remote` lets your phones and tablets open the board through Tailscale. `--remote` turns it on and sets up Tailscale, and `--remote off` undoes both. See [On your phone](#on-your-phone).
+- `remote_devices` lists other devices on your Tailscale account that may open it too, by their Tailscale name, for example `["work-laptop"]`.
 
 Project labels and muted sessions are stored next to the settings, in `labels.json` and `muted.json`.
 
@@ -263,6 +289,7 @@ Project labels and muted sessions are stored next to the settings, in `labels.js
 ## Privacy and security
 
 - **Local only:** the server listens on `127.0.0.1` and answers only requests addressed to that name, so websites you visit can't read it.
+- **On your phone, only your phones and tablets:** with `--remote`, Tailscale passes requests from your tailnet to the server, saying which account and which device sent each one. The server answers only when the address is this Mac's tailnet name, the account is the Mac's own, and the device is one of that account's phones or tablets, or one you named in `remote_devices`. So a server or virtual machine signed in with your account can't read it. Any app on an allowed phone could, the same way it could reach anything else on your tailnet. Never use Tailscale Funnel for it, which would put the board on the internet. `--doctor` fails if Funnel is on.
 - **Actions only from its own page:** focusing a tab, changing labels and the like require the page's origin and a JSON request.
 - **Read-only:** it reads `claude agents --json` and `~/.claude/projects/*/*.jsonl`, and never writes to either.
 - **Other programs on this Mac** can read the page, including your sessions' last messages, the same way they could read the transcripts in `~/.claude` directly. If other people have accounts on your Mac, they can read it too, since nothing asks for a password.

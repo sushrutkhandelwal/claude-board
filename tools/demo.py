@@ -56,6 +56,8 @@ def snapshot(now: float | None = None) -> dict:
             "decision": decision, "waitingFor": waiting, "lastPrompt": prompt, "lastText": text or summary,
             "updatedAt": now - ago, "startedAt": now - ago - 3600, "question": question, "wants": wants,
             "activity": activity, "turnStartedAt": now - running if running else None, "muted": False,
+            # Remote Control on for every session except background ones, so the phone view shows both cases.
+            "remoteUrl": "" if session_kind == "background" else f"https://claude.ai/code/session_01{_sid(name).replace('-', '')[:22]}",
         }
 
     sessions = [

@@ -39,10 +39,22 @@ INJECTED = re.compile(r"<(task-notification|user-prompt-submit-hook|local-comman
                       r"local-command-stdout)>")
 CONTINUED = ("This session is being continued from a previous conversation", "The summarized conversation included")
 
+# Remote Control: a session connected to claude.ai keeps writing {"type":"bridge-session","sessionId":…,
+# "bridgeSessionId":"cse_…"} into its transcript. The same id, with "session_" in place of "cse_", is its page at
+# claude.ai/code, which the Claude app on a phone opens. Only whole entries of that type count, not the key
+# appearing in a message or a tool's output.
+BRIDGE_KEY = b'"bridgeSessionId"'
+BRIDGE_ID = re.compile(r"cse_([A-Za-z0-9]{8,64})")
+REMOTE_URL = "https://claude.ai/code/session_{}"
+BRIDGE_CHUNK = 1024 * 1024
+BRIDGE_OVERLAP = 64 * 1024        # longer than any bridge entry, so one cut by a chunk edge is read whole
+BRIDGE_LOOK_BACK = 64 * 1024 * 1024  # a connected session writes one far more often; don't read gigabytes
+
 _paths: dict[str, Path] = {}
 _parsed: dict[str, tuple[tuple[float, int], dict]] = {}
 _last_prompts: dict[str, str] = {}
 _prompt_times: dict[str, float | None] = {}
+_bridges: dict[str, tuple[int, str]] = {}  # transcript -> (bytes looked at, newest Remote Control id)
 
 # A short, user-facing note when sessions can't be listed at all (e.g. `claude` isn't installed).
 problem = ""
@@ -130,6 +142,51 @@ def _entries(path: Path, size: int):
         if start == 0 or want >= MAX_TAIL_BYTES:
             return
         want *= 4
+
+
+def _newest_bridge(data: bytes, first_line_whole: bool, sid: str) -> str:
+    lines = data.split(b"\n")
+    if not first_line_whole:
+        lines = lines[1:]
+    for line in reversed(lines):
+        if BRIDGE_KEY not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # cut off, or still being written
+        if isinstance(entry, dict) and entry.get("type") == "bridge-session" and entry.get("sessionId", sid) == sid:
+            found = BRIDGE_ID.fullmatch(str(entry.get("bridgeSessionId") or ""))
+            if found:
+                return found.group(1)
+    return ""
+
+
+def remote_control_id(path: Path, size: int) -> str:
+    """The newest Remote Control id in a transcript, or "" if the session never connected. The first look
+    reads back from the end (64 MB at most); after that, only what was added since."""
+    key, sid = str(path), path.stem
+    done, found = _bridges.get(key, (0, ""))
+    if size < done:  # a different file now
+        done, found = 0, ""
+    if size == done:
+        return found
+    with path.open("rb") as f:
+        if done:
+            start = max(0, done - BRIDGE_OVERLAP)  # an entry that was still being written last time
+            f.seek(start)
+            found = _newest_bridge(f.read(size - start), start == 0, sid) or found
+        else:
+            end = size
+            while end > 0 and size - end < BRIDGE_LOOK_BACK:
+                start = max(0, end - BRIDGE_CHUNK)
+                f.seek(start)
+                found = _newest_bridge(f.read(min(size, end + BRIDGE_OVERLAP) - start), start == 0, sid)
+                if found:
+                    break
+                end = start
+    _bridges[key] = (size, found)
+    return found
 
 
 def _texts(content) -> list[str]:
@@ -338,6 +395,10 @@ def read_transcript(path: Path) -> dict:
         if last_text is not None and last_prompt is not None and turn_over is not None:
             break
 
+    try:
+        remote_id = remote_control_id(path, stat.st_size)
+    except OSError:
+        remote_id = ""
     sid = path.stem
     if last_prompt:
         _last_prompts[sid] = last_prompt
@@ -352,6 +413,7 @@ def read_transcript(path: Path) -> dict:
         "lastTool": last_tool,
         # A long turn can push its prompt out of the part we read; the time seen on an earlier scan still holds.
         "promptAt": prompt_at if last_prompt else _prompt_times.get(sid),
+        "remoteId": remote_id,
     }
     _parsed[str(path)] = (key, info)
     return info
@@ -360,7 +422,7 @@ def read_transcript(path: Path) -> dict:
 def job_info(agent: dict) -> dict:
     """Background sessions without a transcript: fall back to the job's own state file (best effort)."""
     info = {"lastText": "", "lastPrompt": "", "turnOver": True, "pendingTool": None, "interrupted": False,
-            "updatedAt": None, "lastTool": None, "promptAt": None}
+            "updatedAt": None, "lastTool": None, "promptAt": None, "remoteId": ""}
     path = JOBS / str(agent.get("id", "")) / "state.json"
     try:
         state = json.loads(path.read_text())
@@ -510,6 +572,8 @@ def snapshot() -> list[dict]:
             "waitingFor": waiting,
             "lastPrompt": one_liner(info["lastPrompt"], 140),
             "lastText": info["lastText"],
+            # The session's page in the Claude app (phone, web, desktop) while Remote Control is on for it.
+            "remoteUrl": REMOTE_URL.format(info["remoteId"]) if info.get("remoteId") else "",
             "updatedAt": updated,
             "startedAt": started,
         })

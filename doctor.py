@@ -21,6 +21,7 @@ from pathlib import Path
 import config
 import hosts
 import notify
+import remote
 import sessions
 
 LABEL = config.LOGIN_LABEL
@@ -259,11 +260,36 @@ def check_login_item(port: int) -> Check:
     return Check("fail", "Start at login", f"Installed, but not running.{why}", fix)
 
 
+def check_remote(port: int) -> Check:
+    """Opening the board on your phone through Tailscale (only checked once --remote has turned it on)."""
+    if not config.load()["remote"]:
+        return Check("info", "On your phone", "Not set up.",
+                     ["Optional, with Tailscale: python3 server.py --remote"])
+    me = remote.identity()
+    if me["problem"]:
+        return Check("fail", "On your phone", me["problem"], ["Then check again: python3 server.py --doctor"])
+    now = remote.served(port, me["name"])
+    if now["funnel"]:
+        return Check("fail", "On your phone", "Tailscale Funnel is on, so anyone on the internet can reach this port.",
+                     [f"Turn it off: tailscale funnel --https={port} off"])
+    if now["to"] != remote.target(port):
+        return Check("fail", "On your phone", "Tailscale isn't passing your phone's requests to the board.",
+                     ["Run: python3 server.py --remote"])
+    if not me["https"]:
+        return Check("warn", "On your phone", "HTTPS isn't on for your tailnet, so the page may not load.",
+                     [f"Turn on HTTPS Certificates at {remote.ADMIN_DNS}"])
+    phones = remote.allowed_names(me, config.load())
+    if not phones:
+        return Check("warn", "On your phone", f"Shared at {remote.address(me['name'], port)}, but no phone or tablet "
+                     "is signed in to your Tailscale account.", ["Install Tailscale on your phone and sign in."])
+    return Check("ok", "On your phone", f"{', '.join(phones)} can open {remote.address(me['name'], port)}")
+
+
 def run(send_test: bool = False, fix: bool = False, port: int | None = None) -> list[Check]:
     port = port or config.load()["port"]
     checks = [check_python(), check_claude(), check_port(port)]
     checks += check_notifications(send_test, fix)
-    checks += [check_terminal_control(), check_switcher(fix), check_login_item(port)]
+    checks += [check_terminal_control(), check_switcher(fix), check_login_item(port), check_remote(port)]
     return checks
 
 
@@ -294,7 +320,7 @@ def report(checks: list[Check], heading: str) -> int:
 def startup_notes(port: int) -> list[str]:
     """A few quick, silent checks for the server's start-up message (no test notification)."""
     notes = []
-    for c in (check_claude(), check_switcher(False), *check_notifications(False, False)):
+    for c in (check_claude(), check_switcher(False), *check_notifications(False, False), check_remote(port)):
         if c.status in ("fail", "warn"):
             notes.append(f"{c.title}: {c.detail}")
     if notes:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- **On your phone:** `python3 server.py --remote` shares the board with your phones and tablets through Tailscale, over HTTPS, wherever you are. The server checks this Mac's tailnet name, the account, and the device: iPhones, iPads and Android devices on your account get in, and other computers on it only if you name them in the new `remote_devices` setting. `--remote off` stops it, and `--doctor` checks it, including that Tailscale Funnel is off.
+- **Open in Claude app:** on the phone, a card opens its session in the Claude app when Remote Control is on for that session. On the Mac, a session's details link to the same page on claude.ai.
+- **Add to Home screen:** the board has an icon and a name, and opens in its own window.
+- **Touch screens:** card buttons are at least 44 pixels tall.
+- **Comparison:** the README compares Claude Board fairly with agent view, the Claude app and herdr.
+
 ## 0.3.0
 
 A redesign of the page. Nothing you can do on it changed.

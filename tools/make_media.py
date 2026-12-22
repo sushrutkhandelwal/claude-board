@@ -170,6 +170,16 @@ SCENE_JS = """
 """
 
 
+async def render_icons(browser) -> None:
+    """icons/icon.svg as the PNGs a phone's home screen uses."""
+    svg = (ROOT / "icons" / "icon.svg").read_text()
+    for size in (192, 512):
+        page = await browser.new_page(viewport={"width": size, "height": size})
+        await page.set_content(f"<style>html,body{{margin:0}}svg{{display:block;width:{size}px;height:{size}px}}</style>{svg}")
+        await page.screenshot(path=str(ROOT / "icons" / f"icon-{size}.png"))
+        await page.close()
+
+
 async def main() -> None:
     OUT.mkdir(exist_ok=True)
     exe = next((b for b in BROWSERS if b and Path(b).exists()), None)
@@ -177,6 +187,7 @@ async def main() -> None:
     base = demo.snapshot()
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=exe, headless=True) if exe else await p.chromium.launch(headless=True)
+        await render_icons(browser)
 
         async def board(data, theme, w, h, scale=2, collapse_older=False, layout="columns"):
             path = tmp / f"page-{theme}-{w}.html"
@@ -209,6 +220,18 @@ async def main() -> None:
         data["expand"] = [demo.sid("checkout-api")]
         ctx, page = await board(data, "paper", 600, 1400)
         await page.locator(".row", has_text="checkout-api").first.screenshot(path=str(OUT / "decision.png"))
+        await ctx.close()
+
+        # 2b. On a phone, through Tailscale: cards open the session in the Claude app
+        path = tmp / "page-phone.html"
+        path.write_text(page_with(dict(copy.deepcopy(base), remote=True)))
+        ctx = await browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)
+        await ctx.add_init_script("localStorage.setItem('theme', JSON.stringify('paper'));")
+        page = await ctx.new_page()
+        await page.goto(path.as_uri())
+        await page.wait_for_function("document.querySelectorAll('.row').length > 0")
+        await page.wait_for_timeout(300)
+        await page.screenshot(path=str(OUT / "phone.png"))
         await ctx.close()
 
         # 3. Four themes

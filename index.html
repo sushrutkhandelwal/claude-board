@@ -7,6 +7,9 @@
 <title>Claude Board</title>
 <meta name="description" content="Every running Claude Code session on one page: which ones need you, which are working, and one click to the right tab.">
 <link id="icon" rel="icon" href="data:,">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" id="barcolor">
 <script>try { const t = JSON.parse(localStorage.getItem("theme") || '""'); if (["paper", "mist", "graphite", "midnight"].includes(t)) document.documentElement.dataset.theme = t; } catch {}</script>
 <style>
 /* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (deal 3/3, seed local-dashboard-showing-developer-c338·979e4cf0·2026-12-22·r0) · redesign: full
@@ -427,6 +430,13 @@ h1 { font-size: var(--text-lg); line-height: 1.3; white-space: nowrap; }
 .acts button:active { background: var(--color-press); }
 .acts .b-open { border-color: var(--color-rule-2); color: var(--color-ink); background: var(--color-paper-2); font-weight: 500; padding: 0 var(--space-sm); }
 .acts .b-more { margin-left: auto; }
+.acts .b-app { display: inline-flex; align-items: center; min-height: var(--control); padding: 0 var(--space-sm); border-radius: var(--radius-pill); white-space: nowrap;
+  border: var(--rule-hair) solid var(--color-rule-2); background: var(--color-paper-2); color: var(--color-ink); font-size: var(--text-sm); font-weight: 500; text-decoration: none; }
+.acts .b-app:hover { background: var(--color-hover); } .acts .b-app:active { background: var(--color-press); }
+a.qopen { text-decoration: none; line-height: 26px; }
+.acts .b-open.na, .qopen.na { background: transparent; border-color: var(--color-rule); color: var(--color-muted); font-weight: 400; }
+@media (pointer: coarse) { .acts button, .acts .b-app { min-height: 44px; } .qopen { height: 36px; } a.qopen { line-height: 34px; } }
+html.remote .bellwrap, html.remote .keys { display: none !important; }
 .row { container-type: inline-size; }
 @container (max-width: 330px) { .acts .b-more { margin-left: 0; } }
 
@@ -437,6 +447,8 @@ h1 { font-size: var(--text-lg); line-height: 1.3; white-space: nowrap; }
 .full .meta > span + span { padding-left: var(--space-xs); border-left: var(--rule-hair) solid var(--color-rule-2); }
 .full .meta .mono { font-size: var(--text-xs); flex-basis: 100%; }
 .full .meta > span.mono { padding-left: 0; border-left: 0; }
+.full .meta > span.rcrow { flex-basis: 100%; padding-left: 0; border-left: 0; }
+.full .meta .rc { color: var(--color-ink-2); text-underline-offset: 2px; }
 .md { font-size: var(--text-sm); line-height: 1.6; overflow-wrap: break-word; max-width: 72ch; color: var(--color-ink); }
 .md > :last-child { margin-bottom: 0; }
 .md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 var(--space-xs); }
@@ -879,6 +891,7 @@ const groupEls = new Map();
 let vmById = new Map();
 let previous = null;
 let serverNotify = null;     // how the server sends desktop notifications: { mac, tool, clickOpens }
+let remote = false;          // viewed from your phone through Tailscale: cards open the Claude app
 
 const now = () => Date.now() / 1000 + skew;
 const uid = s => str(s.sessionId) || str(s.id);
@@ -925,6 +938,8 @@ async function load() {
     problem = str(data.problem);
     hiddenCount = num(data.hidden);
     serverNotify = data.notify && typeof data.notify === "object" ? data.notify : null;
+    remote = data.remote === true;
+    document.documentElement.classList.toggle("remote", remote);
     if (data.now) skew = num(data.now) - Date.now() / 1000;
     offline = false; lastOk = Date.now();
     // A scan that failed before any worked still counts as an answer: show why, not "Scanning…" forever.
@@ -974,6 +989,7 @@ function subOf(s, dupes) {
   return parts;
 }
 function openLabel(s) {
+  if (remote) return str(s.remoteUrl) ? "Open in Claude app" : "Not on your phone";
   if (s.kind === "background") return "Attach";
   const k = str(s.host?.kind), app = str(s.host?.app);
   if (k === "terminal" || k === "iterm" || k === "wezterm" || k === "kitty") return `Open in ${app}`;
@@ -1044,13 +1060,13 @@ function callHtml(call) {
 function makeRow(id) {
   const li = el("li", "row");
   li.dataset.id = id; li.tabIndex = -1;
-  li.innerHTML = `<div class="head"><div class="top"><button class="tagbtn blank" type="button"></button><span class="title"></span><span class="new" hidden>New</span><span class="age"></span><button class="qopen" type="button">Open</button></div>
+  li.innerHTML = `<div class="head"><div class="top"><button class="tagbtn blank" type="button"></button><span class="title"></span><span class="new" hidden>New</span><span class="age"></span><button class="qopen" type="button">Open</button><a class="qopen qapp" hidden>Open</a></div>
     <div class="subline"><span class="sub"></span><button class="addtag mutebtn" type="button">Mute</button><button class="addtag labelbtn" type="button">+ Label</button></div></div>
     <div class="main"><div class="status"><span class="glyph"></span><span class="slabel"></span></div><div class="l2"></div><div class="doing" hidden></div>
       <div class="call" hidden></div></div>
     <div class="err" role="alert" hidden></div>
     <div class="full" hidden><div class="meta"></div><div class="md"></div></div>
-    <div class="acts"><button class="b-open" type="button"></button><button class="b-mark" type="button" hidden></button><button class="b-more" type="button" aria-expanded="false"></button></div>`;
+    <div class="acts"><button class="b-open" type="button"></button><a class="b-app" hidden>Open in Claude app</a><button class="b-mark" type="button" hidden></button><button class="b-more" type="button" aria-expanded="false"></button></div>`;
   const q = c => li.querySelector(c);
   const r = { doing: q(".doing"), el: li, tag: q(".tagbtn"), addtag: q(".labelbtn"), mute: q(".mutebtn"), glyph: q(".glyph"), slabel: q(".slabel"), status: q(".status"), title: q(".title"), sub: q(".sub"), neu: q(".new"),
               l1: q(".top"), l2: q(".l2"), call: q(".call"), err: q(".err"), age: q(".age"), open: q(".b-open"), mark: q(".b-mark"),
@@ -1058,6 +1074,14 @@ function makeRow(id) {
   r.open.onclick = () => openTab(id);
   q(".qopen").onclick = e => { e.stopPropagation(); openTab(id); };
   r.qopen = q(".qopen");
+  // On the phone, a real link: Android and iOS hand claude.ai links to the Claude app only when you tap one.
+  r.app = q(".b-app"); r.qapp = q(".qapp");
+  const viaApp = e => {
+    e.stopPropagation();
+    if (SNAP) { e.preventDefault(); toast("Preview: this would open the session in the Claude app."); }
+    openedOnPhone(id);
+  };
+  r.app.onclick = viaApp; r.qapp.onclick = viaApp;
   r.tag.onclick = e => { e.stopPropagation(); openPicker(id, r.tag); };
   r.addtag.onclick = e => { e.stopPropagation(); openPicker(id, r.addtag); };
   r.mute.onclick = e => { e.stopPropagation(); toggleMute(id); };
@@ -1129,7 +1153,18 @@ function updateRow(r, vm, t) {
       v => r.age.title = v);
   put(r, "compact", vm.compact, v => r.el.classList.toggle("compact", v));
   put(r, "doing", vm.doing, v => { r.doing.innerHTML = v; r.doing.hidden = !v; });
+  const app = remote ? phoneLink(str(s.remoteUrl)) : "";
+  put(r, "app", `${app}|${vm.title}`, () => {
+    r.app.hidden = r.qapp.hidden = !app;
+    r.open.hidden = r.qopen.hidden = !!app;
+    for (const a of [r.app, r.qapp]) {
+      if (app) { a.href = app; a.setAttribute("aria-label", `Open in Claude app: ${vm.title}`); a.title = "Open this session in the Claude app"; }
+      else a.removeAttribute("href");
+    }
+  });
   put(r, "openLabel", openLabel(s), v => {
+    r.open.classList.toggle("na", v === "Not on your phone");
+    r.qopen.classList.toggle("na", v === "Not on your phone");
     r.open.textContent = v;
     r.open.title = `${v} (Enter)`;
     r.open.setAttribute("aria-label", `${v}: ${vm.title}`);
@@ -1153,10 +1188,18 @@ function updateRow(r, vm, t) {
   });
   put(r, "hasText", !!str(s.lastText) || vm.showCall, v => r.more.hidden = !v);
   if (isOpen) {
-    put(r, "meta", [str(s.where) || str(s.cwd), str(s.name), when(s.updatedAt)].join("\n"), () => {
+    const link = remote ? "" : phoneLink(str(s.remoteUrl));
+    put(r, "meta", [str(s.where) || str(s.cwd), str(s.name), when(s.updatedAt), link].join("\n"), () => {
       const bits = [str(s.where) || str(s.cwd), str(s.name)].filter(Boolean).map(x => el("span", null, x));
       const at = el("span", "mono", `last message ${when(s.updatedAt)}`);
-      r.meta.replaceChildren(...bits, at);
+      const more = [];
+      if (link) {
+        const a = el("a", "rc", "Open on claude.ai");
+        a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer";
+        a.title = "This session's Remote Control page, which the Claude app on your phone opens too";
+        more.push(el("span", "rcrow")); more[0].append(a);
+      }
+      r.meta.replaceChildren(...bits, at, ...more);
     });
     put(r, "md", message, v => {
       const keep = r.full.scrollTop;
@@ -1353,9 +1396,26 @@ function toggle(id) {
   notice(id);
   render();
 }
+const NOT_ON_PHONE = "Remote Control is off for this session, so the Claude app can't open it. In Claude Code, run /remote-control in it, or turn on Enable Remote Control for all sessions in /config.";
+function phoneLink(url) { return /^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9]+$/.test(url) ? url : ""; }
+function openedOnPhone(id) {
+  const vm = vmById.get(id); if (!vm) return;
+  delete errors[id];
+  notice(id);
+  if (!NEEDS.includes(vm.s.state)) { seen[id] = vm.s.updatedAt; store.set("seen", seen); }
+  render();
+}
 async function openTab(id) {
   const vm = vmById.get(id); if (!vm) return;
   const s = vm.s;
+  if (remote) {  // from the keyboard; a tap uses the card's link
+    const url = phoneLink(str(s.remoteUrl));
+    if (!url) { errors[id] = NOT_ON_PHONE; render(); return; }
+    openedOnPhone(id);
+    if (SNAP) toast("Preview: this would open the session in the Claude app.");
+    else location.assign(url);
+    return;
+  }
   const res = await post("/api/focus", { id: str(s.sessionId) || str(s.id) });
   if (res && res.error) errors[id] = str(res.error);
   else {
@@ -1576,7 +1636,11 @@ function setTheme(id) {
   if (id) document.documentElement.dataset.theme = id; else delete document.documentElement.dataset.theme;
   store.set("theme", id);
   paintThemes();
+  paintBar();
 }
+// A phone's status bar takes the page's own background, in every theme.
+function paintBar() { $("barcolor").content = getComputedStyle(document.body).backgroundColor; }
+matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", paintBar);
 function openThemes() {
   closePop(false); closePicker(false);
   $("tpop").hidden = false; $("themebtn").setAttribute("aria-expanded", "true");
@@ -1598,6 +1662,7 @@ $("tpop").addEventListener("keydown", e => {
   items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
 });
 buildThemes();
+paintBar();
 
 /* ---------- keyboard ---------- */
 document.addEventListener("keydown", e => {

@@ -8,11 +8,16 @@
       "decision_patterns": ["NEED YOUR CALL", "^Waiting on you"],
       "questions_are_decisions": true,
       "hide_folders": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
-      "editor_opens_folder": false
+      "editor_opens_folder": false,
+      "remote": false,
+      "remote_devices": []
     }
 
 decision_patterns are regular expressions matched line by line against Claude's last
 message (case-insensitive). A match marks the session as waiting for your decision.
+
+remote lets your phones and tablets open the board through Tailscale; `server.py --remote` sets it
+up. remote_devices names other devices on your account that may open it too (Tailscale's names).
 
 Also where Claude Board keeps its other files, so every module uses the same names.
 """
@@ -28,7 +33,7 @@ import tempfile
 from pathlib import Path
 
 NAME = "claude-board"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MAC = platform.system() == "Darwin"
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 CONFIG_DIR = CONFIG_HOME / NAME
@@ -76,6 +81,10 @@ DEFAULTS = {
     # Sessions started in these folders (or below them) aren't shown: throwaway sessions that
     # scripts and tools start in temporary folders. Add your own, e.g. "~/scratch".
     "hide_folders": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
+    # Your own devices may open the board through `tailscale serve` (see remote.py). Off until --remote.
+    "remote": False,
+    # Other devices on your Tailscale account allowed to open it, besides phones and tablets.
+    "remote_devices": [],
 }
 
 _cache: tuple[float, dict] | None = None
@@ -100,12 +109,16 @@ def load() -> dict:
     if isinstance(data, dict):
         if isinstance(data.get("port"), int) and 1024 <= data["port"] <= 65535:
             cfg["port"] = data["port"]
-        for key in ("mac_notifications", "questions_are_decisions", "notify_replies", "notify_sound", "editor_opens_folder"):
+        for key in ("mac_notifications", "questions_are_decisions", "notify_replies", "notify_sound", "editor_opens_folder",
+                    "remote"):
             if isinstance(data.get(key), bool):
                 cfg[key] = data[key]
         patterns = data.get("decision_patterns")
         if isinstance(patterns, list) and all(isinstance(p, str) for p in patterns):
             cfg["decision_patterns"] = patterns
+        devices = data.get("remote_devices")
+        if isinstance(devices, list) and all(isinstance(d, str) for d in devices):
+            cfg["remote_devices"] = devices
         folders = data.get("hide_folders")
         if isinstance(folders, list) and all(isinstance(p, str) for p in folders):
             cfg["hide_folders"] = folders
