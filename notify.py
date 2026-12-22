@@ -97,14 +97,14 @@ def open_settings(bundle_id: str = BUNDLE_ID) -> None:
         pass
 
 
-def send(title: str, body: str, session_id: str = "", port: int = 0) -> bool:
+def send(title: str, body: str, session_id: str = "", port: int = 0, sound: bool = True) -> bool:
     """Send one notification. terminal-notifier first; if it fails, a plain one so nothing is lost."""
     global last_error
     title, body = title[:120], body[:240]
     how = method()["tool"]
     try:
         if how == "terminal-notifier":
-            args = [terminal_notifier(), "-title", title, "-message", body or " ", "-sound", "default"]
+            args = [terminal_notifier(), "-title", title, "-message", body or " "] + (["-sound", "default"] if sound else [])
             if session_id and SESSION_ID.match(session_id):
                 args += ["-group", session_id]
                 if port:
@@ -123,7 +123,8 @@ def send(title: str, body: str, session_id: str = "", port: int = 0) -> bool:
             how = "macos"  # fall back below
         if how == "macos":
             # Title and text go in as arguments, never pasted into the script.
-            script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+            script = ("on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)"
+                      + (' sound name "Glass"' if sound else "") + "\nend run")
             return subprocess.run(["osascript", "-e", script, title, body], capture_output=True, timeout=10).returncode == 0
         if how == "notify-send":
             return subprocess.run(["notify-send", title, body], capture_output=True, timeout=10).returncode == 0

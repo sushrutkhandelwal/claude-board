@@ -80,6 +80,44 @@ class Notifications(unittest.TestCase):
         self.assertIn("Clicking one opens the session", c.detail)
 
 
+@unittest.skipUnless(doctor.MAC, "macOS login item")
+class LoginItem(unittest.TestCase):
+    def check(self, exists, state, port_ok, here=None, tail=()):
+        with mock.patch.object(doctor, "AGENT", mock.Mock(exists=mock.Mock(return_value=exists))), \
+             mock.patch.object(doctor, "OLD_AGENT", mock.Mock(exists=mock.Mock(return_value=False))), \
+             mock.patch.object(doctor, "login_item_state", return_value=state), \
+             mock.patch.object(doctor, "check_port", return_value=doctor.Check("ok" if port_ok else "info", "Server", "")), \
+             mock.patch.object(doctor, "protected_folder", return_value=here), \
+             mock.patch.object(doctor, "log_tail", return_value=list(tail)):
+            return doctor.check_login_item(47411)
+
+    def test_not_installed_is_optional(self):
+        self.assertEqual(self.check(False, {}, False).status, "info")
+
+    def test_running(self):
+        c = self.check(True, {"loaded": True, "running": True, "pid": 42, "exit": ""}, True)
+        self.assertEqual(c.status, "ok")
+
+    def test_installed_but_dead_is_a_failure_with_the_log(self):
+        c = self.check(True, {"loaded": True, "running": False, "pid": None, "exit": "1"}, False,
+                       tail=["PermissionError: [Errno 1] Operation not permitted: 'index.html'"])
+        self.assertEqual(c.status, "fail")
+        self.assertTrue(any("Operation not permitted" in line for line in c.fix))
+
+    def test_protected_folder_says_move_it(self):
+        c = self.check(True, {"loaded": True, "running": False, "pid": None, "exit": "1"}, False,
+                       here=Path.home() / "Documents")
+        self.assertIn("Move the folder", c.fix[0])
+
+    def test_login_file_survives_odd_folder_names(self):
+        import plistlib
+        import server
+        with mock.patch.object(server, "HERE", Path("/Users/a/R&D <tools>/claude-board")):
+            data = plistlib.loads(server.login_plist(47411))
+        self.assertEqual(data["ProgramArguments"][1], "/Users/a/R&D <tools>/claude-board/server.py")
+        self.assertEqual(data["Label"], "local.claude-board")
+
+
 class Report(unittest.TestCase):
     def test_exit_code_reflects_failures(self):
         with mock.patch("builtins.print"):

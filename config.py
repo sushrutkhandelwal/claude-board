@@ -1,34 +1,81 @@
-"""Settings, read from ~/.config/claude-sessions/config.json. Every key is optional.
+"""Settings, read from ~/.config/claude-board/config.json. Every key is optional.
 
     {
       "port": 47411,
       "mac_notifications": true,
+      "notify_replies": false,
+      "notify_sound": true,
       "decision_patterns": ["NEED YOUR CALL", "^Waiting on you"],
-      "questions_are_decisions": true
+      "questions_are_decisions": true,
+      "hide_folders": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
+      "editor_opens_folder": false
     }
 
 decision_patterns are regular expressions matched line by line against Claude's last
 message (case-insensitive). A match marks the session as waiting for your decision.
+
+Also where Claude Board keeps its other files, so every module uses the same names.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import platform
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
-PATH = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "claude-sessions" / "config.json"
+NAME = "claude-board"
+VERSION = "0.2.0"
+MAC = platform.system() == "Darwin"
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+CONFIG_DIR = CONFIG_HOME / NAME
+PATH = CONFIG_DIR / "config.json"
+CACHE_DIR = (Path.home() / "Library" / "Caches" / NAME if MAC
+             else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / NAME)
+LOG = Path.home() / "Library" / "Logs" / f"{NAME}.log"
+SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Claude Board"
+LOGIN_LABEL = f"local.{NAME}"
+OLD_NAME = "claude-sessions"  # the name before 0.2; its settings and labels are copied over once
+
+
+def _migrate() -> None:
+    """Copy settings and labels from the old folder name, once, so nothing is lost in the rename."""
+    old = CONFIG_HOME / OLD_NAME
+    if CONFIG_DIR.exists() or not old.is_dir():
+        return
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        for name in ("config.json", "labels.json", "muted.json"):
+            if (old / name).is_file():
+                shutil.copy2(old / name, CONFIG_DIR / name)
+                os.chmod(CONFIG_DIR / name, 0o600)
+    except OSError:
+        pass
+
+
+_migrate()
 
 DEFAULTS = {
     "port": 47411,
     "mac_notifications": True,
+    # Notify when a session needs you (decision, question, approval, failure). Finished replies
+    # only when this is on, so a dozen busy sessions don't bury the ones that need you.
+    "notify_replies": False,
+    "notify_sound": True,
+    # VS Code, Cursor and the like: also pass the project folder, which brings that project's window
+    # forward (and opens one if it isn't open).
+    "editor_opens_folder": False,
     # A "NEED YOUR CALL" heading, or a first line starting with "Waiting on you". Both are optional
     # conventions some people put in CLAUDE.md; Claude's own questions are caught separately.
     "decision_patterns": [r"^\W{0,8}NEED YOUR CALL\b", r"^\W{0,8}Waiting on you\b"],
     # A reply whose last line is a question counts as waiting for you.
     "questions_are_decisions": True,
+    # Sessions started in these folders (or below them) aren't shown: throwaway sessions that
+    # scripts and tools start in temporary folders. Add your own, e.g. "~/scratch".
+    "hide_folders": ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"],
 }
 
 _cache: tuple[float, dict] | None = None
@@ -53,15 +100,29 @@ def load() -> dict:
     if isinstance(data, dict):
         if isinstance(data.get("port"), int) and 1024 <= data["port"] <= 65535:
             cfg["port"] = data["port"]
-        for key in ("mac_notifications", "questions_are_decisions"):
+        for key in ("mac_notifications", "questions_are_decisions", "notify_replies", "notify_sound", "editor_opens_folder"):
             if isinstance(data.get(key), bool):
                 cfg[key] = data[key]
         patterns = data.get("decision_patterns")
         if isinstance(patterns, list) and all(isinstance(p, str) for p in patterns):
             cfg["decision_patterns"] = patterns
+        folders = data.get("hide_folders")
+        if isinstance(folders, list) and all(isinstance(p, str) for p in folders):
+            cfg["hide_folders"] = folders
     cfg["decision_regexes"] = _compile(cfg["decision_patterns"])
+    cfg["hidden_roots"] = [os.path.expanduser(p).rstrip("/") for p in cfg["hide_folders"] if p.strip("/ ")]
     _cache = (mtime, cfg)
     return cfg
+
+
+def is_hidden(cwd: str, cfg: dict) -> bool:
+    """True if a session started in one of the hide_folders (or a folder inside one)."""
+    if not cwd:
+        return False
+    for path in {cwd, os.path.realpath(cwd)}:
+        if any(path == root or path.startswith(root + "/") for root in cfg.get("hidden_roots", [])):
+            return True
+    return False
 
 
 def _compile(patterns: list[str]) -> list[re.Pattern]:
@@ -93,11 +154,46 @@ def save(updates: dict) -> dict:
     return load()
 
 
+# ---------- Muted sessions: no notifications from them until they end ----------
+
+MUTED_PATH = PATH.with_name("muted.json")
+
+
+def muted() -> set[str]:
+    try:
+        data = json.loads(MUTED_PATH.read_text())
+    except (OSError, ValueError):
+        return set()
+    return {x for x in data if isinstance(x, str)} if isinstance(data, list) else set()
+
+
+def set_muted(session_id: str, on: bool, keep: set[str] | None = None) -> set[str]:
+    """Mute or unmute one session. Sessions that have ended (not in `keep`) are dropped from the list."""
+    ids = muted()
+    ids = (ids | {session_id}) if on else (ids - {session_id})
+    if keep is not None:
+        ids &= keep | {session_id}
+    _write(MUTED_PATH, sorted(ids))
+    return ids
+
+
+def _write(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 # ---------- Per-project labels: a colour and/or an emoji, keyed by project folder ----------
 
 LABELS_PATH = PATH.with_name("labels.json")
-PALETTE = ("red", "rose", "pink", "magenta", "purple", "indigo", "blue", "cyan", "teal", "green", "lime",
-           "yellow", "orange", "brown", "sand", "slate", "gray")
+PALETTE = ("red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink", "slate")
+# Colours from before the palette was cut to ten, mapped to the nearest one that's left.
+OLD_COLOURS = {"rose": "pink", "magenta": "purple", "cyan": "teal", "lime": "green", "brown": "orange", "sand": "yellow",
+               "gray": "slate"}
 _labels_cache: tuple[float, dict] | None = None
 
 
@@ -126,6 +222,7 @@ def labels() -> dict:
 
 
 def _clean_label(color, emoji) -> dict | None:
+    color = OLD_COLOURS.get(color, color)
     color = color if color in PALETTE else ""
     emoji = emoji if isinstance(emoji, str) else ""
     # One short symbol: no control characters, no markup, at most a few code points (flags, skin tones, ZWJ sequences).

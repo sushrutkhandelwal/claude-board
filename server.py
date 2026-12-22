@@ -6,6 +6,7 @@
     python3 server.py --port N --no-browser
     python3 server.py --install        # start automatically at login (macOS)
     python3 server.py --uninstall
+    python3 server.py --version
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import errno
 import json
 import os
 import platform
+import plistlib
 import subprocess
 import sys
 import threading
@@ -33,7 +35,7 @@ import sessions
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "index.html"
 LABEL, AGENT = doctor.LABEL, doctor.AGENT
-LOG = Path.home() / "Library" / "Logs" / "claude-sessions.log"
+LOG = config.LOG
 BROWSER_IDS = {  # browser name from the page -> macOS bundle id (a fixed list, so nothing else reaches `open`)
     "brave": "com.brave.Browser", "chrome": "com.google.Chrome", "safari": "com.apple.Safari",
     "arc": "company.thebrowser.Browser", "edge": "com.microsoft.edgemac", "firefox": "org.mozilla.firefox",
@@ -42,9 +44,32 @@ FAST, SLOW = 3, 10  # seconds between scans while the page is open / while nobod
 MAX_BODY = 64 * 1024
 
 
+def log(message: str) -> None:
+    """One line in the server's output (the log file, when it runs as a login item)."""
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}", flush=True)
+
+
 def display_name(s: dict) -> str:
     name = s.get("name") or ""
     return name if " " in name.strip() else (s.get("project") or name or "A session")
+
+
+NEEDS_YOU = {"decision": "decision needed", "question": "asked you something", "approval": "needs approval",
+             "failed": "failed"}
+
+
+def notification_title(s: dict, was: tuple[str, float], cfg: dict) -> str | None:
+    """The title for a notification about this change, or None if it isn't worth one."""
+    state, at = s["state"], s["updatedAt"]
+    fresh = state != was[0] or at > was[1]
+    if state in NEEDS_YOU and fresh:
+        what = NEEDS_YOU[state]
+    elif state in ("done", "quiet") and at > was[1] and cfg.get("notify_replies"):
+        what = "new reply"
+    else:
+        return None
+    emoji = (s.get("label") or {}).get("emoji") or ""
+    return f"{emoji + ' ' if emoji else ''}{display_name(s)}: {what}"
 
 
 class Board:
@@ -52,7 +77,8 @@ class Board:
         self.port = port
         self.lock = threading.Lock()
         self.data: list[dict] = []
-        self.scanned_at = 0.0
+        self.scanned_at = 0.0   # last scan that worked
+        self.checked_at = 0.0   # last scan attempt, worked or not
         self.problem = ""
         self.viewed_at = 0.0
         self.previous: dict[str, tuple[str, float]] | None = None
@@ -65,55 +91,52 @@ class Board:
             except Exception as exc:  # keep serving the last good list, and say why it's stale
                 with self.lock:
                     self.problem = sessions.problem or f"Scanning sessions failed: {exc}"
-                print(f"scan failed: {exc}", flush=True)
+                    self.checked_at = time.time()
+                log(f"scan failed: {exc}")
             else:
                 with self.lock:
                     self.data, self.scanned_at, self.problem = data, time.time(), sessions.problem
+                    self.checked_at = self.scanned_at
                 self.announce(data)
             viewed = time.time() - self.viewed_at < 60
             self.wake.wait(FAST if viewed else SLOW)
             self.wake.clear()
 
     def announce(self, data: list[dict]) -> None:
-        """Desktop notifications for sessions that newly need you, failed, or have a new reply."""
+        """Desktop notifications for sessions that newly need you or failed, and (if you want them) new replies."""
+        cfg = config.load()
         current = {}
         for s in data:
             key = f"pid:{s['pid']}" if s.get("pid") else s["sessionId"] or s["id"]
             current[key] = (s["state"], s["updatedAt"])
-            if self.previous is None or not config.load()["mac_notifications"]:
+            if self.previous is None or not cfg["mac_notifications"] or s.get("muted"):
                 continue
             was = self.previous.get(key)
             if not was or was == current[key]:
                 continue
-            state, at = current[key]
-            fresh = state != was[0] or at > was[1]
-            name = display_name(s)
-            title = None
-            if state == "decision" and fresh:
-                title = f"{name}: decision needed"
-            elif state == "approval" and fresh:
-                title = f"{name}: needs approval"
-            elif state == "failed" and fresh:
-                title = f"{name}: failed"
-            elif state in ("done", "quiet") and at > was[1]:
-                title = f"{name}: new reply"
-            emoji = (s.get("label") or {}).get("emoji") or ""
-            if title and emoji:
-                title = f"{emoji} {title}"
+            title = notification_title(s, was, cfg)
             if title and not hosts.looking_at(s):
-                notify.send(title, s["decision"] or s["waitingFor"] or s["summary"], s["sessionId"] or s["id"], self.port)
+                body = s["decision"] or s["waitingFor"] or s["summary"]
+                ok = notify.send(title, body, s["sessionId"] or s["id"], self.port, sound=cfg["notify_sound"])
+                log(f"notified: {title}" if ok else f"notification failed: {title} ({notify.last_error or 'no detail'})")
         self.previous = current
 
     def get(self) -> tuple[list[dict], float, str]:
         with self.lock:
             return self.data, self.scanned_at, self.problem
 
+    def checked(self) -> float:
+        with self.lock:
+            return self.checked_at
+
     def find(self, sid: str) -> dict | None:
         return next((s for s in self.get()[0] if sid and (s["sessionId"] == sid or s["id"] == sid)), None)
 
 
 def notify_info() -> dict:
-    return {"mac": config.load()["mac_notifications"], **notify.method()}
+    cfg = config.load()
+    return {"mac": cfg["mac_notifications"], "replies": cfg["notify_replies"], "sound": cfg["notify_sound"],
+            **notify.method()}
 
 
 def make_handler(board: Board, port: int):
@@ -150,13 +173,20 @@ def make_handler(board: Board, port: int):
         def do_GET(self) -> None:
             if not self._allowed():
                 return
+            if self.headers.get("Host", "").startswith("localhost:") and self.path in ("/", "/index.html"):
+                # One address, so what you've marked handled or seen (kept by the browser per address) is in one place.
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", f"http://127.0.0.1:{port}/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path in ("/", "/index.html"):
                 self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif self.path == "/api/sessions":
                 board.viewed_at = time.time()
                 data, at, problem = board.get()
-                self._json({"sessions": data, "scannedAt": at, "now": time.time(), "problem": problem,
-                            "notify": notify_info()})
+                self._json({"sessions": data, "scannedAt": at, "checkedAt": board.checked(), "now": time.time(),
+                            "problem": problem, "hidden": sessions.hidden, "notify": notify_info()})
             else:
                 self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
@@ -182,8 +212,11 @@ def make_handler(board: Board, port: int):
                 if not session:
                     self._json({"error": "That session has closed."}, HTTPStatus.NOT_FOUND)
                     return
-                error, note = sessions.focus(session)
+                kinds = [(s.get("host") or {}).get("kind") for s in board.get()[0] if s.get("kind") != "background"]
+                prefer = "iterm" if kinds.count("iterm") > kinds.count("terminal") else "terminal"
+                error, note = sessions.focus(session, prefer)
                 if error:
+                    log(f"open failed for {display_name(session)}: {error}")
                     self._json({"error": error}, HTTPStatus.CONFLICT)
                 else:
                     self._json({"ok": True, "note": note or ""})
@@ -196,9 +229,22 @@ def make_handler(board: Board, port: int):
                 board.wake.set()
                 self._json({"ok": True, "label": label or {"color": "", "emoji": ""}})
             elif self.path == "/api/settings":
-                if isinstance(body.get("macNotifications"), bool):
-                    config.save({"mac_notifications": body["macNotifications"]})
+                changes = {key: body[name] for name, key in (("macNotifications", "mac_notifications"),
+                           ("notifyReplies", "notify_replies"), ("notifySound", "notify_sound"))
+                           if isinstance(body.get(name), bool)}
+                if changes:
+                    config.save(changes)
                 self._json({"notify": notify_info()})
+            elif self.path == "/api/mute":
+                session = board.find(str(body.get("id", "")))
+                if not session or not session["sessionId"] or not isinstance(body.get("muted"), bool):
+                    self._json({"error": "That session has closed."}, HTTPStatus.NOT_FOUND)
+                    return
+                live = {s["sessionId"] for s in board.get()[0] if s["sessionId"]}
+                config.set_muted(session["sessionId"], body["muted"], keep=live)
+                session["muted"] = body["muted"]
+                board.wake.set()
+                self._json({"ok": True, "muted": body["muted"]})
             elif self.path == "/api/notify-test":
                 ok = notify.send("Claude Board", "This is a test. If you can read it, notifications work.")
                 self._json({"ok": ok, "notify": notify_info()})
@@ -226,42 +272,103 @@ def make_handler(board: Board, port: int):
     return Handler
 
 
+def login_plist(port: int) -> bytes:
+    """The launchd job, written with plistlib so any folder name (with &, <, quotes) stays valid."""
+    path = os.pathsep.join(dict.fromkeys([
+        str(Path(sessions.find_claude() or "/usr/local/bin/claude").parent), "/opt/homebrew/bin", "/usr/local/bin",
+        "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    return plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [sys.executable, str(HERE / "server.py"), "--no-browser", "--port", str(port)],
+        "WorkingDirectory": str(HERE),
+        "EnvironmentVariables": {"PATH": path},
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(LOG),
+        "StandardErrorPath": str(LOG),
+    })
+
+
+def _bootout(agent: Path) -> None:
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(agent)], capture_output=True)
+
+
+LOCK = config.CONFIG_DIR / "server.lock"
+
+
+def hold_lock(port: int):
+    """Make sure only one copy runs with these settings; two would send every notification twice.
+    Returns the open lock file (keep it open), or exits with a message if another copy has it."""
+    try:
+        import fcntl
+    except ImportError:  # not on macOS or Linux: no check
+        return None
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    f = open(LOCK, "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        other = f.read().strip() or "another copy"
+        sys.exit(f"Claude Board is already running ({other}). Use that one, or stop it first: "
+                 "two copies would send every notification twice.")
+    f.seek(0)
+    f.truncate()
+    f.write(f"process {os.getpid()}, http://127.0.0.1:{port}/")
+    f.flush()
+    return f
+
+
+def lock_taken() -> bool:
+    try:
+        import fcntl
+        with open(LOCK, "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+    except ImportError:
+        return False
+    except OSError:
+        return True
+
+
 def install(port: int) -> None:
     """A macOS login item that keeps the server running."""
     if platform.system() != "Darwin":
         sys.exit("--install sets up a macOS login item. On Linux, run server.py from a systemd user service instead.")
-    path = os.pathsep.join(dict.fromkeys([
-        str(Path(sessions.find_claude() or "/usr/local/bin/claude").parent), "/opt/homebrew/bin", "/usr/local/bin",
-        "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
-    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>{LABEL}</string>
-  <key>ProgramArguments</key><array>
-    <string>{sys.executable}</string><string>{HERE / 'server.py'}</string>
-    <string>--no-browser</string><string>--port</string><string>{port}</string>
-  </array>
-  <key>WorkingDirectory</key><string>{HERE}</string>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>{LOG}</string>
-  <key>StandardErrorPath</key><string>{LOG}</string>
-</dict></plist>
-"""
+    where = doctor.protected_folder(HERE)
+    if where:
+        print(f"! Claude Board is in your {where.name} folder. macOS often keeps background programs out of it, so the\n"
+              f"  login item may not start. If it doesn't, move the folder (for example to ~/claude-board) and run\n"
+              f"  --install again.\n")
+    if doctor.OLD_AGENT.exists():  # the login item from before the rename
+        _bootout(doctor.OLD_AGENT)
+        doctor.OLD_AGENT.unlink(missing_ok=True)
     AGENT.parent.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(AGENT)], capture_output=True)
-    AGENT.write_text(plist)
+    _bootout(AGENT)
+    time.sleep(0.5)
+    if lock_taken():  # a copy started by hand is still running; the login item couldn't start next to it
+        sys.exit("Claude Board is already running in a terminal. Stop it there (Ctrl+C), then run --install again.")
+    AGENT.write_bytes(login_plist(port))
     result = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(AGENT)], capture_output=True, text=True)
     if result.returncode:
         sys.exit(f"Couldn't start the login item: {result.stderr.strip()}")
-    print(f"Installed. It starts at login and is running now: http://127.0.0.1:{port}/\nLog: {LOG}")
+    for _ in range(20):  # make sure it actually came up
+        time.sleep(0.5)
+        if doctor.check_port(port).status == "ok":
+            print(f"Installed. It starts at login and is running now: http://127.0.0.1:{port}/\nLog: {LOG}")
+            return
+    print(f"The login item is installed, but the server didn't answer on port {port}.")
+    for line in doctor.log_tail():
+        print(f"  {line}")
+    sys.exit("Run python3 server.py --doctor for what to do next.")
 
 
 def uninstall() -> None:
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(AGENT)], capture_output=True)
-    AGENT.unlink(missing_ok=True)
+    for agent in (AGENT, doctor.OLD_AGENT):
+        _bootout(agent)
+        agent.unlink(missing_ok=True)
     print("Removed the login item. The server is stopped.")
 
 
@@ -273,11 +380,12 @@ def main() -> None:
     parser.add_argument("--doctor", action="store_true", help="check what's working and how to fix what isn't")
     parser.add_argument("--install", action="store_true", help="start automatically at login (macOS)")
     parser.add_argument("--uninstall", action="store_true", help="remove the login item")
+    parser.add_argument("--version", action="version", version=f"Claude Board {config.VERSION}")
     args = parser.parse_args()
     if args.doctor:
-        sys.exit(doctor.report(doctor.run(send_test=True, port=args.port), "Claude Board: health check"))
+        sys.exit(doctor.report(doctor.run(send_test=True, port=args.port), f"Claude Board {config.VERSION}: health check"))
     if args.setup:
-        code = doctor.report(doctor.run(send_test=True, fix=True, port=args.port), "Claude Board: setup")
+        code = doctor.report(doctor.run(send_test=True, fix=True, port=args.port), f"Claude Board {config.VERSION}: setup")
         print("Start it with: python3 server.py" + ("" if args.port == 47411 else f" --port {args.port}")
               + "   (or python3 server.py --install to start it at every login)\n")
         sys.exit(code)
@@ -286,13 +394,15 @@ def main() -> None:
     if args.uninstall:
         return uninstall()
 
+    lock = hold_lock(args.port)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", args.port), None)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
-            sys.exit(f"Port {args.port} is already in use. Is the overview already running? "
+            sys.exit(f"Port {args.port} is already in use. Is Claude Board already running? "
                      f"Try http://127.0.0.1:{args.port}/ or start with --port <another number>.")
         raise
+    server.instance_lock = lock  # held open for as long as the server runs
     board = Board(args.port)
     server.RequestHandlerClass = make_handler(board, args.port)
     threading.Thread(target=board.run, daemon=True).start()

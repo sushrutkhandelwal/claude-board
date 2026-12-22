@@ -29,15 +29,6 @@ CHECKOUT_DECISION = _call(
     "ship it now. The change is small, fully tested, and every failed refund is a support ticket.",
     "nothing ships, and EU refunds keep failing until Monday.")
 
-PIPELINE_DECISION = _call(
-    "The new events table is live and today's data looks right: 2.1M rows, no gaps, totals match the old table.",
-    "Backfill 90 days, or just last week?",
-    "Dashboards still read the old table for anything older than today.",
-    [("Backfill 90 days", "about 40 minutes of warehouse time; every dashboard switches over."),
-     ("Last week only", "5 minutes; older charts keep using the old table for now.")],
-    "backfill 90 days tonight, when the warehouse is quiet.",
-    "only new data lands in the new table, and charts mix the two.")
-
 BILLING_DECISION = _call(
     "I compared three chart libraries on the usage page.",
     "Which chart library for the dashboard?",
@@ -53,7 +44,8 @@ def snapshot(now: float | None = None) -> dict:
     m = 60
 
     def s(name, project, state, *, ago, host="Terminal", kind="terminal", label=None, summary="", decision="",
-          waiting="", prompt="", text="", note="", session_kind="interactive"):
+          waiting="", prompt="", text="", note="", session_kind="interactive", question=None, wants=None,
+          activity=None, running=0):
         cwd = f"{HOME}/code/{project}"
         return {
             "id": _sid(name), "sessionId": _sid(name), "name": name, "kind": session_kind, "pid": 1000 + len(name),
@@ -62,27 +54,37 @@ def snapshot(now: float | None = None) -> dict:
             "label": {"color": (label or ("", ""))[0], "emoji": (label or ("", ""))[1]},
             "state": state, "note": note, "summary": summary or (text.split("\n")[0] if text else ""),
             "decision": decision, "waitingFor": waiting, "lastPrompt": prompt, "lastText": text or summary,
-            "updatedAt": now - ago, "startedAt": now - ago - 3600,
+            "updatedAt": now - ago, "startedAt": now - ago - 3600, "question": question, "wants": wants,
+            "activity": activity, "turnStartedAt": now - running if running else None, "muted": False,
         }
 
     sessions = [
         s("checkout-api", "checkout-api", "decision", ago=2 * m, label=("orange", "💳"),
           decision="Ship the refund fix tonight?", text=CHECKOUT_DECISION, prompt="Fix EU card refunds and get it ready to ship"),
         s("ios-app", "ios-app", "approval", ago=4 * m, label=("blue", "📱"), host="iTerm2", kind="iterm",
-          waiting="Allow Bash: xcodebuild -scheme App test?", summary="Running the full test suite before the release build.",
-          prompt="Run the tests and cut the 3.2 release build"),
+          waiting="Wants to run xcodebuild -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' test",
+          wants={"verb": "run", "detail": "xcodebuild -scheme App -destination 'platform=iOS Simulator,name=iPhone 16' test", "code": True},
+          summary="Running the full test suite before the release build.", prompt="Run the tests and cut the 3.2 release build"),
+        # Claude's own question tool: what everyone gets, no CLAUDE.md needed.
         s("data-pipeline", "data-pipeline", "decision", ago=9 * m, label=("teal", "📊"),
-          decision="Backfill 90 days, or just last week?", text=PIPELINE_DECISION),
-        s("marketing-site", "marketing-site", "working", ago=0.2 * m, label=("pink", "🎨"),
-          prompt="Rebuild the pricing page with the three new plans"),
-        s("infra", "infra", "working", ago=0.5 * m, label=("slate", "🛠️"), prompt="Upgrade the Postgres cluster to version 16"),
-        s("design-system", "design-system", "working", ago=1 * m, label=("purple", ""), host="VS Code", kind="editor",
-          prompt="Add the new button sizes and update every screen that uses them"),
-        s("docs", "docs", "done", ago=6 * m, label=("green", "📚"),
-          summary="Rewrote the quick start. Every command now runs on a fresh machine, and I tested each one."),
-        s("mobile-onboarding", "mobile-onboarding", "done", ago=14 * m, label=("yellow", "⭐"),
+          decision="Backfill 90 days, or just last week?", text="The new events table is live and today's data looks right.",
+          question={"kind": "ask", "items": [{"q": "Backfill 90 days, or just last week?", "header": "Backfill", "multi": False,
+                    "options": [{"label": "Backfill 90 days", "description": "About 40 minutes of warehouse time; every dashboard switches over."},
+                                {"label": "Last week only", "description": "5 minutes; older charts keep using the old table for now."}]}]}),
+        s("docs", "docs", "question", ago=6 * m,
+          decision="Should I also update the API reference?",
+          text="Rewrote the quick start. Every command now runs on a fresh machine.\n\nShould I also update the API reference?"),
+        s("marketing-site", "marketing-site", "working", ago=0.2 * m, running=4 * m,
+          prompt="Rebuild the pricing page with the three new plans",
+          activity={"verb": "edit", "detail": "PricingTable.tsx", "code": True, "now": True}),
+        s("infra", "infra", "working", ago=0.5 * m, running=12 * m, prompt="Upgrade the Postgres cluster to version 16",
+          activity={"verb": "run", "detail": "kubectl rollout status statefulset/postgres-replica", "code": True, "now": True}),
+        s("design-system", "design-system", "working", ago=1 * m, running=2 * m, host="VS Code", kind="editor",
+          prompt="Add the new button sizes and update every screen that uses them",
+          activity={"verb": "run a subagent", "detail": "Find every screen that uses Button", "code": False, "now": True}),
+        s("mobile-onboarding", "mobile-onboarding", "done", ago=14 * m,
           summary="The 3-screen onboarding is in. Screenshots of each screen are in the pull request."),
-        s("billing-dashboard", "billing-dashboard", "decision", ago=26 * 3600, label=("indigo", "💰"),
+        s("billing-dashboard", "billing-dashboard", "decision", ago=26 * 3600,
           decision="Which chart library for the dashboard?", text=BILLING_DECISION),
         s("support-bot", "support-bot", "quiet", ago=3 * 3600, summary="Replies now link to the right help article."),
         s("analytics", "analytics", "quiet", ago=5 * 3600, summary="Weekly report job moved to Mondays at 9:00."),
@@ -90,7 +92,7 @@ def snapshot(now: float | None = None) -> dict:
     ]
     return {"sessions": sessions, "scannedAt": now, "now": now, "problem": "", "demo": True,
             "notify": {"mac": True, "tool": "terminal-notifier", "state": "ok", "clickOpens": True},
-            "isNew": [_sid("checkout-api"), _sid("ios-app"), _sid("docs")], "expand": []}
+            "isNew": [_sid("checkout-api"), _sid("ios-app")], "expand": []}
 
 
 def sid(name: str) -> str:

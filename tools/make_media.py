@@ -53,7 +53,7 @@ TERM_CSS = """
 .tb i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
 .tb .t { flex: 1; text-align: center; margin-right: 60px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tabs { display: flex; background: #232325; border-bottom: 1px solid #111; }
-.tab { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; justify-content: center; color: #8e8e93;
+.tab { flex: 1; min-width: 0; height: 28px; line-height: 28px; display: block; text-align: center; color: #8e8e93;
        font-size: 11.5px; border-right: 1px solid #151517; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
 .tab.on { background: #1c1c1e; color: #e5e5ea; }
 .term { padding: 16px 18px; font: 13.5px/1.55 ui-monospace, "SF Mono", Menlo, monospace; color: #d6d6da; white-space: pre-wrap; }
@@ -116,12 +116,16 @@ The only way to find out is to click through every tab.</p>
 
 # ---------- the animation: a session asks, a notification arrives, one click to the right tab ----------
 
+CAPTIONS = ["A session needs you: its card moves to the top, and a notification arrives.",
+            "One click opens the right tab, with the question waiting."]
+SWAP, BANNER, CURSOR, CUT, BACK, LENGTH = 0.6, 0.9, 1.7, 3.1, 7.2, 8.0  # seconds
+
 SCENE_JS = """
 (() => {
   const css = document.createElement("style");
   css.textContent = `
-    .demo-banner { position: fixed; top: 14px; right: 14px; width: 352px; z-index: 100; display: flex; gap: 11px; align-items: flex-start;
-      padding: 12px 14px; border-radius: 16px; background: rgb(246 246 248 / .97); color: #1d1d1f;
+    .demo-banner { position: fixed; top: 14px; right: 14px; width: min(352px, calc(100vw - 28px)); z-index: 100; display: flex; gap: 11px;
+      align-items: flex-start; padding: 12px 14px; border-radius: 16px; background: rgb(246 246 248 / .97); color: #1d1d1f;
       box-shadow: 0 10px 30px rgb(0 0 0 / .18), 0 0 0 .5px rgb(0 0 0 / .12); font-family: -apple-system, sans-serif; }
     .demo-banner .ico { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(#3a3a3c, #1c1c1e); color: #e5e5ea;
       display: grid; place-items: center; font: 600 13px ui-monospace, Menlo, monospace; flex: none; }
@@ -130,8 +134,9 @@ SCENE_JS = """
     .demo-banner em { position: absolute; top: 12px; right: 14px; font-style: normal; font-size: 11.5px; color: #8e8e93; }
     .demo-cursor { position: fixed; z-index: 200; width: 22px; height: 30px; left: 0; top: 0; pointer-events: none; transform-origin: 3px 3px; }
     .demo-term { position: fixed; inset: 0; z-index: 150; background: #f1ebdf; }
-    .demo-cap { position: fixed; z-index: 160; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 9px 16px; border-radius: 10px;
-      background: #2a241b; color: #fffcf5; font: 500 14px -apple-system, sans-serif; white-space: nowrap; }
+    .demo-cap { position: fixed; z-index: 160; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px;
+      background: #2a241b; color: #fffcf5; font: 500 14.5px/1.35 -apple-system, sans-serif; text-align: center;
+      width: max-content; max-width: calc(100vw - 40px); box-shadow: 0 6px 20px rgb(40 30 10 / .25); }
   ` + TERM_CSS;
   document.head.append(css);
   const b = document.createElement("div");
@@ -145,22 +150,20 @@ SCENE_JS = """
   t.innerHTML = TERMINAL_HTML;
   const cap = document.createElement("div");
   cap.className = "demo-cap";
-  cap.textContent = "One click: the right tab, with the question waiting.";
   document.body.append(b, c, t, cap);
   const W = innerWidth, H = innerHeight;
   const ease = x => x < 0 ? 0 : x > 1 ? 1 : 1 - Math.pow(1 - x, 3);
   const span = (t, a, z) => ease((t - a) / (z - a));
+  const [cap1, cap2] = CAPTIONS, [BANNER, CURSOR, CUT, BACK] = TIMES;
   window.scene = t => {
-    const slide = span(t, 1.9, 2.35);
-    b.style.transform = `translateX(${(1 - slide) * 390}px)`;
-    b.style.opacity = t < 1.9 ? 0 : t > 4.25 ? Math.max(0, 1 - (t - 4.25) / 0.2) : 1;
-    const m = span(t, 3.1, 4.0);
-    const x = W * 0.42 + (W - 200 - W * 0.42) * m, y = H * 0.78 + (40 - H * 0.78) * m;
-    c.style.transform = `translate(${x}px, ${y}px) scale(${t > 4.05 && t < 4.2 ? 0.8 : 1})`;
-    c.style.opacity = t < 2.9 ? 0 : t > 4.4 ? 0 : Math.min(1, (t - 2.9) / 0.2);
-    const show = t < 4.3 ? 0 : t < 4.75 ? span(t, 4.3, 4.75) : t < 7.5 ? 1 : 1 - span(t, 7.5, 7.95);
-    document.querySelector(".demo-term").style.opacity = show;
-    cap.style.opacity = t > 4.9 && t < 7.4 ? Math.min(1, (t - 4.9) / 0.3, (7.4 - t) / 0.3) : 0;
+    b.style.transform = `translateX(${(1 - span(t, BANNER, BANNER + 0.4)) * 390}px)`;
+    b.style.opacity = t >= BANNER && t < CUT ? 1 : 0;
+    const m = span(t, CURSOR + 0.1, CURSOR + 1.0);
+    const x = W * 0.42 + (W - 200 - W * 0.42) * m, y = H * 0.7 + (40 - H * 0.7) * m;
+    c.style.transform = `translate(${x}px, ${y}px) scale(${t > CUT - 0.3 && t < CUT - 0.12 ? 0.8 : 1})`;
+    c.style.opacity = t >= CURSOR && t < CUT ? 1 : 0;
+    document.querySelector(".demo-term").style.opacity = t >= CUT && t < BACK ? 1 : 0;  // a hard cut, no cross-fade
+    cap.textContent = t >= CUT && t < BACK ? cap2 : cap1;
   };
   window.scene(0);
 })();
@@ -189,31 +192,36 @@ async def main() -> None:
             await page.wait_for_timeout(300)
             return ctx, page
 
-        # 1. Hero, light and dark
+        async def to_end_of(page, group, path):
+            """Screenshot from the top of the page down to the end of one group, so nothing is cut mid-card."""
+            bottom = await page.evaluate(f"document.querySelector('.g-{group}').getBoundingClientRect().bottom + scrollY")
+            width = await page.evaluate("innerWidth")
+            await page.screenshot(path=str(path), full_page=True, clip={"x": 0, "y": 0, "width": width, "height": bottom + 28})
+
+        # 1. The board, light and dark: two columns, so it stays readable in GitHub's narrow column
         for theme, name in (("paper", "board-light.png"), ("graphite", "board-dark.png")):
-            ctx, page = await board(base, theme, 1440, 1000)
-            await page.screenshot(path=str(OUT / name))
+            ctx, page = await board(base, theme, 1000, 900, collapse_older=True)
+            await to_end_of(page, "working", OUT / name)
             await ctx.close()
 
         # 2. A decision, opened up
         data = copy.deepcopy(base)
         data["expand"] = [demo.sid("checkout-api")]
-        ctx, page = await board(data, "paper", 880, 1400)
-        card = page.locator(".row", has_text="checkout-api").first
-        await card.screenshot(path=str(tmp / "decision-full.png"))
+        ctx, page = await board(data, "paper", 600, 1400)
+        await page.locator(".row", has_text="checkout-api").first.screenshot(path=str(OUT / "decision.png"))
         await ctx.close()
 
         # 3. Four themes
         shots = []
         for theme in ("paper", "mist", "graphite", "midnight"):
-            ctx, page = await board(base, theme, 1200, 760, scale=1, collapse_older=True)
+            ctx, page = await board(base, theme, 1000, 640, scale=2, collapse_older=True)
             f = tmp / f"theme-{theme}.png"
             await page.screenshot(path=str(f))
             shots.append((theme, f))
             await ctx.close()
         grid = "".join(f'<figure><img src="data:image/png;base64,{base64.b64encode(f.read_bytes()).decode()}">'
                        f'<figcaption>{t.title()}</figcaption></figure>' for t, f in shots)
-        ctx = await browser.new_context(viewport={"width": 1240, "height": 820}, device_scale_factor=1)
+        ctx = await browser.new_context(viewport={"width": 1240, "height": 900}, device_scale_factor=2)
         page = await ctx.new_page()
         await page.set_content(f"""<style>body{{margin:0;background:#ece8df;font:600 15px -apple-system,sans-serif;color:#51483c}}
           .g{{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px}} figure{{margin:0}}
@@ -231,50 +239,53 @@ async def main() -> None:
         await page.screenshot(path=str(OUT / "problem.png"))
         await ctx.close()
 
-        # 5. The animation
+        # 5. The animation, wide for the README and 4:5 for phones (Reddit)
         working = copy.deepcopy(base)
         working["isNew"] = []
         for s in working["sessions"]:
             if s["project"] == "checkout-api":
-                s.update(state="working", decision="", lastText="", summary="", updatedAt=base["now"] - 20)
+                s.update(state="working", decision="", lastText="", summary="", updatedAt=base["now"] - 20,
+                         activity={"verb": "run", "detail": "npm test -- refunds", "code": True, "now": True}, turnStartedAt=base["now"] - 300)
         asked = copy.deepcopy(base)["sessions"]
-        ctx, page = await board(working, "paper", 1120, 720, scale=2, collapse_older=True)
-        term_html = terminal("checkout-api", QUESTION_BODY, "checkout-api — ✳ Fix EU card refunds — claude",
-                             "left: 40px; top: 36px; right: 40px; bottom: 40px;")
-        await page.evaluate(SCENE_JS.replace("TERM_CSS", json.dumps(TERM_CSS)).replace("TERMINAL_HTML", json.dumps(term_html)))
-        frames = tmp / "frames"
-        frames.mkdir()
-        fps, length = 12, 8.0
-        swapped = reset = False
-        for i in range(int(fps * length)):
-            t = i / fps
-            if t >= 1.6 and not swapped:
-                swapped = True
-                await page.evaluate("s => window.demoUpdate({sessions: s})", [dict(s, updatedAt=base["now"] + 1) if s["project"] == "checkout-api" else s for s in asked])
-                await page.wait_for_timeout(120)
-            if t >= 7.6 and not reset:
-                reset = True
-                await page.evaluate("s => window.demoUpdate({sessions: s})", working["sessions"])
-                await page.wait_for_timeout(120)
-            await page.evaluate(f"window.scene({t})")
-            await page.screenshot(path=str(frames / f"f{i:03d}.png"))
-        await ctx.close()
+        fps = 12
+        videos = {}
+        for name, (w, h, inset) in {"wide": (1120, 720, "left: 40px; top: 36px; right: 40px; bottom: 40px;"),
+                                    "tall": (600, 750, "left: 16px; top: 24px; right: 16px; bottom: 96px;")}.items():
+            ctx, page = await board(working, "paper", w, h, scale=2, collapse_older=True)
+            term_html = terminal("checkout-api", QUESTION_BODY, "checkout-api — ✳ Fix EU card refunds — claude", inset)
+            await page.evaluate(SCENE_JS.replace("TERM_CSS", json.dumps(TERM_CSS)).replace("TERMINAL_HTML", json.dumps(term_html))
+                                .replace("CAPTIONS", json.dumps(CAPTIONS)).replace("TIMES", json.dumps([BANNER, CURSOR, CUT, BACK])))
+            frames = tmp / f"frames-{name}"
+            frames.mkdir()
+            swapped = reset = False
+            for i in range(int(fps * LENGTH)):
+                t = i / fps
+                if t >= SWAP and not swapped:
+                    swapped = True
+                    await page.evaluate("s => window.demoUpdate({sessions: s})",
+                                        [dict(s, updatedAt=base["now"] + 1) if s["project"] == "checkout-api" else s for s in asked])
+                    await page.wait_for_timeout(120)
+                if t >= BACK and not reset:
+                    reset = True
+                    await page.evaluate("s => window.demoUpdate({sessions: s})", working["sessions"])
+                    await page.wait_for_timeout(120)
+                await page.evaluate(f"window.scene({t})")
+                await page.screenshot(path=str(frames / f"f{i:03d}.png"))
+            videos[name] = frames
+            await ctx.close()
         await browser.close()
 
-    # Crop the opened decision card to a sensible height, and encode the animation.
-    from PIL import Image
-    img = Image.open(tmp / "decision-full.png")
-    img.crop((0, 0, img.width, min(img.height, 1300))).save(OUT / "decision.png", optimize=True)
     if shutil.which("ffmpeg"):
-        pattern = str(frames / "f%03d.png")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", pattern, "-vf",
+        wide, tall = str(videos["wide"] / "f%03d.png"), str(videos["tall"] / "f%03d.png")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", wide, "-vf",
                         "scale=1120:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=diff[p];"
                         "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle", str(OUT / "demo.gif")], check=True)
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", pattern, "-vf",
-                        "scale=1120:-2:flags=lanczos,format=yuv420p", "-c:v", "libx264", "-crf", "20", "-movflags", "+faststart",
-                        str(OUT / "demo.mp4")], check=True)
+        for src, out, size in ((wide, "demo.mp4", "1120:-2"), (tall, "demo-4x5.mp4", "1080:1350")):
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", src, "-vf",
+                            f"scale={size}:flags=lanczos,format=yuv420p", "-c:v", "libx264", "-crf", "20",
+                            "-movflags", "+faststart", str(OUT / out)], check=True)
     else:
-        print("ffmpeg not found: skipped demo.gif and demo.mp4")
+        print("ffmpeg not found: skipped demo.gif and the videos")
     for f in sorted(OUT.iterdir()):
         print(f"{f.name:18} {f.stat().st_size / 1024:8.0f} KB")
 

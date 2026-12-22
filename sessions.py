@@ -42,6 +42,7 @@ CONTINUED = ("This session is being continued from a previous conversation", "Th
 _paths: dict[str, Path] = {}
 _parsed: dict[str, tuple[tuple[float, int], dict]] = {}
 _last_prompts: dict[str, str] = {}
+_prompt_times: dict[str, float | None] = {}
 
 # A short, user-facing note when sessions can't be listed at all (e.g. `claude` isn't installed).
 problem = ""
@@ -74,13 +75,20 @@ def list_agents() -> list[dict]:
     except (OSError, subprocess.SubprocessError) as exc:
         problem = f"Couldn't run claude agents: {exc}"
         raise
+    detail = " ".join(((out.stderr or "").strip().splitlines() or [""])[-1:])[:200]
+    if out.returncode != 0:
+        if re.search(r"unknown (command|option)|unrecognized|invalid choice|did you mean", f"{out.stderr} {out.stdout}", re.I):
+            problem = ("This version of Claude Code can't list sessions (it has no `claude agents`). "
+                       "Run `claude update`, then restart Claude Board.")
+        else:
+            problem = f"`claude agents` failed (exit code {out.returncode})" + (f": {detail}" if detail else ".")
+        raise RuntimeError(problem)
     try:
         data = json.loads(out.stdout or "[]")
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, list):
-        detail = (out.stderr or "").strip().splitlines()
-        problem = "claude agents didn't return a session list" + (f": {detail[-1][:200]}" if detail else ".")
+        problem = "`claude agents --json` didn't return a session list" + (f": {detail}" if detail else ". Run `claude update`.")
         raise RuntimeError(problem)
     problem = ""
     return [a for a in data if isinstance(a, dict)]
@@ -188,6 +196,73 @@ def _question_text(tool: dict) -> str:
     return str(data.get("question") or "")[:300]
 
 
+def describe_tool(tool: dict | None, summary: bool = False) -> dict | None:
+    """A tool call in a few words, for the card: {"verb": "run", "detail": "npm test", "code": True}.
+
+    With summary=True (what a working session is doing), a command's own description is used
+    when it has one; for approvals the command itself is shown, since that's what you allow.
+    """
+    if not tool or not isinstance(tool, dict):
+        return None
+    name = str(tool.get("name") or "")
+    data = tool.get("input") if isinstance(tool.get("input"), dict) else {}
+    base = lambda p: os.path.basename(str(p or "").rstrip("/")) or str(p or "")
+    if name == "Bash":
+        if summary and str(data.get("description") or "").strip():
+            return {"verb": "", "detail": " ".join(str(data["description"]).split())[:160], "code": False}
+        command = str(data.get("command") or "").strip()
+        first = command.splitlines()[0] if command else ""
+        more = " …" if "\n" in command else ""
+        return {"verb": "run", "detail": " ".join(first.split())[:300] + more, "code": True}
+    if name in ("Edit", "MultiEdit", "NotebookEdit"):
+        return {"verb": "edit", "detail": base(data.get("file_path") or data.get("notebook_path")), "code": True}
+    if name == "Write":
+        return {"verb": "write", "detail": base(data.get("file_path")), "code": True}
+    if name == "Read":
+        return {"verb": "read", "detail": base(data.get("file_path")), "code": True}
+    if name in ("Grep", "Glob"):
+        return {"verb": "search for", "detail": str(data.get("pattern") or "")[:120], "code": True}
+    if name == "WebFetch":
+        host = re.sub(r"^https?://([^/]+).*$", r"\1", str(data.get("url") or ""))
+        return {"verb": "fetch", "detail": host[:120], "code": True}
+    if name == "WebSearch":
+        return {"verb": "search the web for", "detail": str(data.get("query") or "")[:160], "code": False}
+    if name in ("Task", "Agent"):
+        return {"verb": "run a subagent", "detail": str(data.get("description") or "")[:160], "code": False}
+    if name.startswith("mcp__"):
+        parts = name.split("__")
+        return {"verb": "use", "detail": f"{parts[1]}: {parts[-1]}" if len(parts) > 2 else name, "code": False}
+    return {"verb": "use", "detail": name, "code": False} if name else None
+
+
+def question_details(tool: dict | None) -> dict | None:
+    """What Claude's question tool or plan approval is asking, for the card: the questions with their
+    options, or the first lines of the plan."""
+    if not tool or tool.get("name") not in QUESTION_TOOLS:
+        return None
+    data = tool.get("input") if isinstance(tool.get("input"), dict) else {}
+    if tool.get("name") == "ExitPlanMode":
+        lines = [plain(l) for l in str(data.get("plan") or "").splitlines()]
+        lines = [l for l in lines if l and not set(l) <= set("-=|: ")]
+        return {"kind": "plan", "plan": lines[:2], "items": []}
+    raw = data.get("questions")
+    if not isinstance(raw, list):
+        raw = [data] if data.get("question") else []
+    items = []
+    for q in raw[:4]:
+        if not isinstance(q, dict) or not str(q.get("question") or "").strip():
+            continue
+        options = []
+        for o in q.get("options") if isinstance(q.get("options"), list) else []:
+            if isinstance(o, dict) and str(o.get("label") or "").strip():
+                options.append({"label": str(o["label"])[:120], "description": str(o.get("description") or "")[:300]})
+            elif isinstance(o, str) and o.strip():
+                options.append({"label": o[:120], "description": ""})
+        items.append({"q": str(q["question"])[:300], "header": str(q.get("header") or "")[:40],
+                      "multi": bool(q.get("multiSelect")), "options": options[:6]})
+    return {"kind": "ask", "items": items} if items else None
+
+
 def read_transcript(path: Path) -> dict:
     """The facts we need from a transcript: last reply, last prompt, and whether the turn is over."""
     stat = path.stat()
@@ -202,6 +277,8 @@ def read_transcript(path: Path) -> dict:
     pending_tool = None     # the tool call the newest entry is waiting on, if any
     interrupted = False
     last_at = None
+    last_tool = None        # the newest tool call of the current turn (what it's doing, or just did)
+    prompt_at = None        # when you sent the prompt the current turn answers
     for entry in _entries(path, stat.st_size):
         if entry.get("isSidechain"):
             continue  # subagent traffic
@@ -217,6 +294,9 @@ def read_transcript(path: Path) -> dict:
         at = _when(entry.get("timestamp"))
 
         if kind == "assistant":
+            if last_tool is None and last_prompt is None:
+                calls = _parts(content, "tool_use")
+                last_tool = calls[-1] if calls else None
             if turn_over is None:
                 tools = _parts(content, "tool_use")
                 if message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens") and not tools:
@@ -254,13 +334,14 @@ def read_transcript(path: Path) -> dict:
             if last_at is None:
                 last_at = at
             if last_prompt is None:
-                last_prompt = prompt
+                last_prompt, prompt_at = prompt, at
         if last_text is not None and last_prompt is not None and turn_over is not None:
             break
 
     sid = path.stem
     if last_prompt:
         _last_prompts[sid] = last_prompt
+        _prompt_times[sid] = prompt_at
     info = {
         "lastText": last_text or "",
         "lastPrompt": last_prompt or _last_prompts.get(sid, ""),
@@ -268,6 +349,9 @@ def read_transcript(path: Path) -> dict:
         "pendingTool": pending_tool,
         "interrupted": interrupted,
         "updatedAt": last_at,   # None when the transcript has no conversation yet
+        "lastTool": last_tool,
+        # A long turn can push its prompt out of the part we read; the time seen on an earlier scan still holds.
+        "promptAt": prompt_at if last_prompt else _prompt_times.get(sid),
     }
     _parsed[str(path)] = (key, info)
     return info
@@ -276,7 +360,7 @@ def read_transcript(path: Path) -> dict:
 def job_info(agent: dict) -> dict:
     """Background sessions without a transcript: fall back to the job's own state file (best effort)."""
     info = {"lastText": "", "lastPrompt": "", "turnOver": True, "pendingTool": None, "interrupted": False,
-            "updatedAt": None}
+            "updatedAt": None, "lastTool": None, "promptAt": None}
     path = JOBS / str(agent.get("id", "")) / "state.json"
     try:
         state = json.loads(path.read_text())
@@ -288,25 +372,44 @@ def job_info(agent: dict) -> dict:
     return info
 
 
-def decision_in(text: str, cfg: dict) -> str | None:
-    """If the reply asks for your decision, its title (or "" when it has none). None otherwise."""
+def asks(text: str, cfg: dict) -> tuple[str, str] | None:
+    """Whether the reply asks you something: (title, how), or None.
+
+    how is "call" for a NEED YOUR CALL block, "pattern" for one of your decision patterns,
+    and "question" for a reply that simply ends with a question.
+    """
     if not text:
         return None
     body = FENCE.sub("", text)  # a pattern quoted in a code block isn't a real question
     call = CALL_TITLE.search(body)
     if call:
-        return plain(call.group(1))
+        return plain(call.group(1)), "call"
     if any(rx.search(body) for rx in cfg["decision_regexes"]):
-        return ""
+        return "", "pattern"
     if cfg["questions_are_decisions"]:
         lines = [plain(l) for l in body.strip().splitlines() if plain(l)]
         if lines and lines[-1].endswith("?") and len(lines[-1]) <= 300:
-            return lines[-1]
+            return lines[-1], "question"
     return None
 
 
+def decision_in(text: str, cfg: dict) -> str | None:
+    """If the reply asks for your decision, its title (or "" when it has none). None otherwise."""
+    found = asks(text, cfg)
+    return found[0] if found else None
+
+
+def _asked(text: str, cfg: dict) -> tuple[str, str] | None:
+    """(state, title) when the reply asks you something: "question" for a reply that just ends
+    with a question, "decision" for a real choice."""
+    found = asks(text, cfg)
+    if not found:
+        return None
+    return ("question" if found[1] == "question" else "decision"), found[0]
+
+
 def classify(agent: dict, info: dict, cfg: dict) -> tuple[str, str, str]:
-    """(state, decision title, note). State is one of: decision, approval, working, done, quiet, failed."""
+    """(state, title, note). State is one of: decision, question, approval, working, done, quiet, failed."""
     text = info["lastText"]
     pending = info["pendingTool"] or {}
     age = time.time() - (info["updatedAt"] or 0)
@@ -319,15 +422,15 @@ def classify(agent: dict, info: dict, cfg: dict) -> tuple[str, str, str]:
         if state == "failed":
             return "failed", "", ""
         if state == "blocked":
-            title = decision_in(text, cfg)
-            if title is not None:
-                return "decision", title, ""
+            asked = _asked(text, cfg)
+            if asked:
+                return asked[0], asked[1], ""
             needs = info.get("needs", "")
             if re.search(r"\brestart\b", needs, re.I):
                 return "failed", "", "Needs a restart"
             return "approval", "", ""
-        title = decision_in(text, cfg)
-        return ("decision", title, "") if title is not None else (finished, "", "")
+        asked = _asked(text, cfg)
+        return (asked[0], asked[1], "") if asked else (finished, "", "")
 
     if pending.get("name") in QUESTION_TOOLS:
         return "decision", _question_text(pending), ""
@@ -342,19 +445,28 @@ def classify(agent: dict, info: dict, cfg: dict) -> tuple[str, str, str]:
         note = "Stopped mid-task"  # idle with an unanswered tool call: it was interrupted or quit
     elif info["interrupted"]:
         note = "Interrupted"
-    title = decision_in(text, cfg)
-    if title is not None:
-        return "decision", title, note
+    asked = _asked(text, cfg)
+    if asked:
+        return asked[0], asked[1], note
     return finished, "", note
 
 
+hidden = 0  # sessions left out by the last snapshot because of hide_folders
+
+
 def snapshot() -> list[dict]:
+    global hidden
     cfg = config.load()
     tags = config.labels()
+    quiet = config.muted()
     agents = list_agents()
     table = hosts.process_table()
     sessions = []
+    skipped = 0
     for agent in agents:
+        if config.is_hidden(str(agent.get("cwd") or ""), cfg):
+            skipped += 1
+            continue
         sid = str(agent.get("sessionId") or "")
         path = transcript_path(sid) if sid else None
         try:
@@ -368,8 +480,10 @@ def snapshot() -> list[dict]:
         tty = table.get(pid, (0, "", ""))[1] if pid else ""
         cwd = str(agent.get("cwd") or "")
         waiting = str(agent.get("waitingFor") or info.get("needs") or "")
-        if state == "approval" and not waiting and info["pendingTool"]:
-            waiting = f"Allow {info['pendingTool'].get('name', 'a tool')}?"
+        wants = describe_tool(info["pendingTool"]) if state == "approval" else None
+        if wants or waiting.strip().lower() in ("permission prompt", "permission"):
+            # Claude Code only says "permission prompt"; the transcript says what for.
+            waiting = f"Wants to {wants['verb']} {wants['detail']}".strip() if wants else "Waiting for your permission"
         sessions.append({
             "id": str(agent.get("id") or sid),
             "sessionId": sid,
@@ -381,22 +495,30 @@ def snapshot() -> list[dict]:
             "cwd": cwd,
             "project": Path(cwd).name or cwd,
             "label": tags.get(cwd) or {"color": "", "emoji": ""},
+            "muted": bool(sid and sid in quiet),
             "where": cwd.replace(str(Path.home()), "~", 1),
             "state": state,
             "note": note,
             "summary": one_liner(info["lastText"]),
             "decision": decision,
+            "question": question_details(info["pendingTool"]) if state == "decision" else None,
+            "wants": wants,
+            # While it works: what it's doing now (or last did), and since when.
+            "activity": dict(describe_tool(info.get("pendingTool") or info.get("lastTool"), summary=True) or {},
+                             now=bool(info.get("pendingTool"))) if state == "working" and (info.get("pendingTool") or info.get("lastTool")) else None,
+            "turnStartedAt": info.get("promptAt") if state == "working" else None,
             "waitingFor": waiting,
             "lastPrompt": one_liner(info["lastPrompt"], 140),
             "lastText": info["lastText"],
             "updatedAt": updated,
             "startedAt": started,
         })
+    hidden = skipped
     return sessions
 
 
-def focus(session: dict) -> tuple[str | None, str | None]:
-    return hosts.focus(session)
+def focus(session: dict, prefer: str = "") -> tuple[str | None, str | None]:
+    return hosts.focus(session, prefer)
 
 
 if __name__ == "__main__":

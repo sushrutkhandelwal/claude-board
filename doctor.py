@@ -1,6 +1,6 @@
 """Health check and one-time setup.
 
-    python3 server.py --doctor   # check everything, send one test notification, change nothing
+    python3 server.py --doctor   # check everything and send one test notification; changes no settings
     python3 server.py --setup    # the same, plus fix what can be fixed and open the right settings
 
 Each check says what's working and, when something isn't, exactly what to do about it.
@@ -23,9 +23,42 @@ import hosts
 import notify
 import sessions
 
-LABEL = "local.claude-sessions"
+LABEL = config.LOGIN_LABEL
 AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+OLD_AGENT = Path.home() / "Library" / "LaunchAgents" / f"local.{config.OLD_NAME}.plist"
 MAC = platform.system() == "Darwin"
+# macOS keeps background programs out of these folders unless you allow it, so a login item
+# started from a clone in one of them can fail to read its own files.
+PROTECTED = [Path.home() / d for d in ("Desktop", "Documents", "Downloads")] + [Path.home() / "Library" / "Mobile Documents"]
+
+
+def protected_folder(path: Path) -> Path | None:
+    path = path.resolve()
+    return next((p for p in PROTECTED if path == p or p in path.parents), None)
+
+
+def login_item_state() -> dict:
+    """What launchd says about the login item: {"loaded": bool, "running": bool, "pid": int|None, "exit": str}."""
+    out = _run(["launchctl", "print", f"gui/{os.getuid()}/{LABEL}"])
+    if not out or out.returncode != 0:
+        return {"loaded": False, "running": False, "pid": None, "exit": ""}
+    info = {"loaded": True, "running": False, "pid": None, "exit": ""}
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("state = "):
+            info["running"] = line.endswith("running")
+        elif line.startswith("pid = ") and line[6:].isdigit():
+            info["pid"] = int(line[6:])
+        elif line.startswith("last exit code = "):
+            info["exit"] = line[len("last exit code = "):]
+    return info
+
+
+def log_tail(lines: int = 6) -> list[str]:
+    try:
+        return [l for l in config.LOG.read_text(errors="replace").splitlines() if l.strip()][-lines:]
+    except OSError:
+        return []
 
 
 @dataclass
@@ -77,7 +110,7 @@ def check_port(port: int) -> Check:
     except urllib.error.HTTPError:
         return Check("fail", "Server", f"Something else is using port {port}.",
                      [f"Start this on another port: python3 server.py --port {port + 1}",
-                      "Or set \"port\" in ~/.config/claude-sessions/config.json."])
+                      f"Or set \"port\" in {str(config.PATH).replace(str(Path.home()), '~', 1)}."])
     except (OSError, ValueError):
         return Check("info", "Server", "Not running.", ["Start it: python3 server.py"])
 
@@ -148,37 +181,82 @@ def check_terminal_control() -> Check:
     return Check("warn", "Terminal control", f"Couldn't check: {err.strip()[:160] or 'unknown error'}")
 
 
+ALLOW_STEPS = ["On the page, click “Open in Terminal” on any card.",
+               "macOS asks to allow “Claude Tab Switcher” to control your computer: choose Open System Settings.",
+               "In Privacy & Security › Accessibility, switch on Claude Tab Switcher, then click Open again.",
+               "Only this helper gets the permission, not Terminal."]
+
+
+def uses_terminal_app() -> bool:
+    """Whether the tab switcher is worth building here: Terminal.app is running or hosts a session."""
+    running = _run(["osascript", "-e", 'application "Terminal" is running'])  # asks macOS; doesn't launch it
+    return bool(running and running.stdout.strip() == "true")
+
+
 def check_switcher(fix: bool) -> Check:
     if not MAC:
         return Check("info", "Tab switcher", "Not needed outside macOS.")
+    old = (f" An older copy is still in the project folder ({hosts.LEGACY_SWITCHER.name}); you can delete it and "
+           "remove its old entry from Privacy & Security › Accessibility.") if hosts.LEGACY_SWITCHER.exists() else ""
     built = ""
     if not hosts.SWITCHER.exists():
-        if not fix:
-            return Check("warn", "Tab switcher", "Not built yet. Open tab can bring Terminal's window forward, but not "
-                         "pick the exact tab.", ["Run: python3 server.py --setup"])
+        if not fix or not uses_terminal_app():
+            return Check("info", "Tab switcher", "Not built yet. It's only needed for Terminal.app, and is built the first "
+                         f"time you open a Terminal tab from the page.{old}")
         error = hosts.build_switcher()
         if error:
             return Check("fail", "Tab switcher", f"Couldn't build it: {error}",
                          ["Make sure Xcode command line tools are installed: xcode-select --install"])
         built = "Built. "
-    # The helper writes its log only when macOS lets it read Terminal's menu. A log older than the
-    # helper itself proves nothing: a rebuilt helper has to be allowed again.
-    if hosts.MENU_LOG.exists() and hosts.MENU_LOG.stat().st_mtime > hosts.SWITCHER.stat().st_mtime:
-        return Check("ok", "Tab switcher", f"{built}Allowed in Accessibility, and has switched tabs before.")
+    elif hosts.switcher_outdated():
+        if not fix:
+            return Check("warn", "Tab switcher", "Built from an older version, so it may not report what happened.",
+                         ["Run: python3 server.py --setup to rebuild it.",
+                          "macOS then asks you to allow it again (Privacy & Security › Accessibility)."])
+        error = hosts.build_switcher(rebuild=True)
+        if error:
+            return Check("fail", "Tab switcher", f"Couldn't rebuild it: {error}")
+        built = "Rebuilt from the new version, so macOS will ask to allow it again. "
+    # The helper writes a result each time it runs. One newer than the helper itself, other than
+    # "denied", means macOS let it read Terminal's menu.
+    try:
+        outcome = hosts.RESULT.read_text().split("\n")[1]
+        fresh = hosts.RESULT.stat().st_mtime > hosts.SWITCHER.stat().st_mtime
+    except (OSError, IndexError):
+        outcome, fresh = "", False
+    if fresh and outcome == "denied":
+        return Check("fail", "Tab switcher", f"{built}macOS hasn't allowed it yet.{old}", ALLOW_STEPS[2:])
+    if fresh and outcome:
+        return Check("ok", "Tab switcher", f"{built}Allowed in Accessibility, and has switched tabs before.{old}")
     return Check("warn", "Tab switcher", f"{built}Not confirmed yet. Terminal can't switch between its own tabs, so a "
-                 "tiny helper does it, and macOS needs to allow it once.",
-                 ["On the page, click “Open in Terminal” on any card.",
-                  "macOS asks to allow “Claude Tab Switcher” to control your computer: choose Open System Settings.",
-                  "In Privacy & Security › Accessibility, switch on Claude Tab Switcher, then click Open again.",
-                  "Only this helper gets the permission, not Terminal."])
+                 f"tiny helper does it, and macOS needs to allow it once.{old}", ALLOW_STEPS)
 
 
 def check_login_item(port: int) -> Check:
     if not MAC:
         return Check("info", "Start at login", "Use a systemd user service to start server.py at login.")
-    if AGENT.exists():
-        return Check("ok", "Start at login", "Installed. It starts when you log in.")
-    return Check("info", "Start at login", "Not set up.", [f"Optional: python3 server.py --install{'' if port == 47411 else f' --port {port}'}"])
+    suffix = "" if port == 47411 else f" --port {port}"
+    if not AGENT.exists():
+        if OLD_AGENT.exists():
+            return Check("warn", "Start at login", "A login item from an older version is installed.",
+                         [f"Replace it: python3 server.py --install{suffix}"])
+        return Check("info", "Start at login", "Not set up.", [f"Optional: python3 server.py --install{suffix}"])
+    state = login_item_state()
+    if state["running"] and check_port(port).status == "ok":
+        return Check("ok", "Start at login", f"Installed and running (process {state['pid']}).")
+    fix = []
+    where = protected_folder(Path(__file__).parent)
+    if where:
+        fix.append(f"Claude Board is in {where.name}, which macOS keeps background programs out of. Move the folder, "
+                   f"for example to ~/claude-board, then run: python3 server.py --install{suffix}")
+    else:
+        fix.append(f"Restart it: python3 server.py --install{suffix}")
+    tail = log_tail()
+    if tail:
+        fix.append(f"Last lines of {str(config.LOG).replace(str(Path.home()), '~', 1)}:")
+        fix += [f"  {line[:160]}" for line in tail]
+    why = f" Last exit code: {state['exit']}." if state["exit"] and state["exit"] != "(never exited)" else ""
+    return Check("fail", "Start at login", f"Installed, but not running.{why}", fix)
 
 
 def run(send_test: bool = False, fix: bool = False, port: int | None = None) -> list[Check]:

@@ -1,0 +1,12 @@
+[
+  {
+    "pid": 45857,
+    "cwd": "/Users/alex/code/demo",
+    "kind": "interactive",
+    "startedAt": 1797911381818,
+    "sessionId": "e986b5c1-1c85-4fc8-babc-bf391c2828d6",
+    "name": "Curl example.com headers",
+    "status": "waiting",
+    "waitingFor": "permission prompt"
+  }
+]
