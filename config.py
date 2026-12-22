@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 NAME = "claude-board"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MAC = platform.system() == "Darwin"
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 CONFIG_DIR = CONFIG_HOME / NAME

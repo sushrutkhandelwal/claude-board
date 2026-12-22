@@ -102,7 +102,7 @@ QUESTION_BODY = """<span class="b">&gt; Fix EU card refunds and get it ready to 
 
 
 PROBLEM = f"""<!doctype html><html><head><meta charset="utf-8"><style>
-body {{ margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #f1ebdf; font-family: -apple-system, "SF Pro Text", sans-serif; color: #2a241b; position: relative; }}
+body {{ margin: 0; width: 1280px; height: 720px; overflow: hidden; background: #f6f3ee; font-family: -apple-system, "SF Pro Text", sans-serif; color: #2a241b; position: relative; }}
 h1 {{ position: absolute; left: 72px; top: 58px; margin: 0; font-size: 40px; letter-spacing: -0.02em; font-weight: 700; }}
 p {{ position: absolute; left: 72px; top: 116px; margin: 0; font-size: 19px; line-height: 1.5; color: #51483c; width: 860px; }}
 {TERM_CSS}
@@ -116,7 +116,7 @@ The only way to find out is to click through every tab.</p>
 
 # ---------- the animation: a session asks, a notification arrives, one click to the right tab ----------
 
-CAPTIONS = ["A session needs you: its card moves to the top, and a notification arrives.",
+CAPTIONS = ["A session needs you: its card joins the Needs you lane, and a notification arrives.",
             "One click opens the right tab, with the question waiting."]
 SWAP, BANNER, CURSOR, CUT, BACK, LENGTH = 0.6, 0.9, 1.7, 3.1, 7.2, 8.0  # seconds
 
@@ -124,7 +124,7 @@ SCENE_JS = """
 (() => {
   const css = document.createElement("style");
   css.textContent = `
-    .demo-banner { position: fixed; top: 14px; right: 14px; width: min(352px, calc(100vw - 28px)); z-index: 100; display: flex; gap: 11px;
+    .demo-banner { position: fixed; top: 14px; right: 14px; width: min(352px, calc(100vw - 28px)); z-index: 2000; display: flex; gap: 11px;
       align-items: flex-start; padding: 12px 14px; border-radius: 16px; background: rgb(246 246 248 / .97); color: #1d1d1f;
       box-shadow: 0 10px 30px rgb(0 0 0 / .18), 0 0 0 .5px rgb(0 0 0 / .12); font-family: -apple-system, sans-serif; }
     .demo-banner .ico { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(#3a3a3c, #1c1c1e); color: #e5e5ea;
@@ -132,9 +132,9 @@ SCENE_JS = """
     .demo-banner b { display: block; font-size: 13px; font-weight: 600; }
     .demo-banner span { display: block; font-size: 13px; color: #3c3c43; margin-top: 1px; }
     .demo-banner em { position: absolute; top: 12px; right: 14px; font-style: normal; font-size: 11.5px; color: #8e8e93; }
-    .demo-cursor { position: fixed; z-index: 200; width: 22px; height: 30px; left: 0; top: 0; pointer-events: none; transform-origin: 3px 3px; }
-    .demo-term { position: fixed; inset: 0; z-index: 150; background: #f1ebdf; }
-    .demo-cap { position: fixed; z-index: 160; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px;
+    .demo-cursor { position: fixed; z-index: 3000; width: 22px; height: 30px; left: 0; top: 0; pointer-events: none; transform-origin: 3px 3px; }
+    .demo-term { position: fixed; inset: 0; z-index: 1000; background: #f6f3ee; }
+    .demo-cap { position: fixed; z-index: 2500; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px;
       background: #2a241b; color: #fffcf5; font: 500 14.5px/1.35 -apple-system, sans-serif; text-align: center;
       width: max-content; max-width: calc(100vw - 40px); box-shadow: 0 6px 20px rgb(40 30 10 / .25); }
   ` + TERM_CSS;
@@ -178,11 +178,11 @@ async def main() -> None:
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=exe, headless=True) if exe else await p.chromium.launch(headless=True)
 
-        async def board(data, theme, w, h, scale=2, collapse_older=False):
+        async def board(data, theme, w, h, scale=2, collapse_older=False, layout="columns"):
             path = tmp / f"page-{theme}-{w}.html"
             path.write_text(page_with(data))
             ctx = await browser.new_context(viewport={"width": w, "height": h}, device_scale_factor=scale)
-            init = f"localStorage.setItem('theme', JSON.stringify('{theme}'));"
+            init = f"localStorage.setItem('theme', JSON.stringify('{theme}')); localStorage.setItem('layout', JSON.stringify('{layout}'));"
             if collapse_older:
                 init += "localStorage.setItem('openGroups', JSON.stringify({older: false}));"
             await ctx.add_init_script(init)
@@ -198,10 +198,10 @@ async def main() -> None:
             width = await page.evaluate("innerWidth")
             await page.screenshot(path=str(path), full_page=True, clip={"x": 0, "y": 0, "width": width, "height": bottom + 28})
 
-        # 1. The board, light and dark: two columns, so it stays readable in GitHub's narrow column
+        # 1. The board, light and dark, in its default lanes at a desktop size
         for theme, name in (("paper", "board-light.png"), ("graphite", "board-dark.png")):
-            ctx, page = await board(base, theme, 1000, 900, collapse_older=True)
-            await to_end_of(page, "working", OUT / name)
+            ctx, page = await board(base, theme, 1440, 900)
+            await page.screenshot(path=str(OUT / name))
             await ctx.close()
 
         # 2. A decision, opened up
@@ -214,7 +214,7 @@ async def main() -> None:
         # 3. Four themes
         shots = []
         for theme in ("paper", "mist", "graphite", "midnight"):
-            ctx, page = await board(base, theme, 1000, 640, scale=2, collapse_older=True)
+            ctx, page = await board(base, theme, 1000, 640, scale=2, collapse_older=True, layout="grid")  # stacked reads at this size
             f = tmp / f"theme-{theme}.png"
             await page.screenshot(path=str(f))
             shots.append((theme, f))
@@ -223,7 +223,7 @@ async def main() -> None:
                        f'<figcaption>{t.title()}</figcaption></figure>' for t, f in shots)
         ctx = await browser.new_context(viewport={"width": 1240, "height": 900}, device_scale_factor=2)
         page = await ctx.new_page()
-        await page.set_content(f"""<style>body{{margin:0;background:#ece8df;font:600 15px -apple-system,sans-serif;color:#51483c}}
+        await page.set_content(f"""<style>body{{margin:0;background:#efebe4;font:600 15px -apple-system,sans-serif;color:#51483c}}
           .g{{display:grid;grid-template-columns:1fr 1fr;gap:20px;padding:20px}} figure{{margin:0}}
           img{{width:100%;border-radius:10px;box-shadow:0 0 0 1px rgb(0 0 0 / .1),0 6px 18px rgb(0 0 0 / .12);display:block}}
           figcaption{{margin-top:8px;text-align:center}}</style><div class="g">{grid}</div>""")
@@ -249,7 +249,7 @@ async def main() -> None:
         asked = copy.deepcopy(base)["sessions"]
         fps = 12
         videos = {}
-        for name, (w, h, inset) in {"wide": (1120, 720, "left: 40px; top: 36px; right: 40px; bottom: 40px;"),
+        for name, (w, h, inset) in {"wide": (1440, 810, "left: 48px; top: 40px; right: 48px; bottom: 48px;"),
                                     "tall": (600, 750, "left: 16px; top: 24px; right: 16px; bottom: 96px;")}.items():
             ctx, page = await board(working, "paper", w, h, scale=2, collapse_older=True)
             term_html = terminal("checkout-api", QUESTION_BODY, "checkout-api — ✳ Fix EU card refunds — claude", inset)
@@ -278,9 +278,9 @@ async def main() -> None:
     if shutil.which("ffmpeg"):
         wide, tall = str(videos["wide"] / "f%03d.png"), str(videos["tall"] / "f%03d.png")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", wide, "-vf",
-                        "scale=1120:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=diff[p];"
+                        "scale=1280:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=diff[p];"
                         "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle", str(OUT / "demo.gif")], check=True)
-        for src, out, size in ((wide, "demo.mp4", "1120:-2"), (tall, "demo-4x5.mp4", "1080:1350")):
+        for src, out, size in ((wide, "demo.mp4", "1920:-2"), (tall, "demo-4x5.mp4", "1080:1350")):
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", src, "-vf",
                             f"scale={size}:flags=lanczos,format=yuv420p", "-c:v", "libx264", "-crf", "20",
                             "-movflags", "+faststart", str(OUT / out)], check=True)

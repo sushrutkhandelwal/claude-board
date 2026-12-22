@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+A redesign of the page. Nothing you can do on it changed.
+
+- **One meaning per colour:** amber means a person is needed (a decision, a question, an approval), cool blue means a machine is working or measuring, red means something failed. A card that needs you has an amber frame, and its state is a small tinted chip with its shape.
+- **Counts in pills:** every section's count sits in a pill tinted by its meaning: amber for *Needs you* (grey when nothing does), blue for *Working* and *New reply*, grey for the rest.
+- **Cards are hairline panels** on a stepped background, with no floating shadows. The full message and commands sit in a deeper well, and anything measured (ages, how long a session has worked, commands, file names) is in a monospaced face.
+- **The top bar is one panel** holding the name, the last scan, the filter and the two menus, and it stays at the top while you scroll.
+- **New colourways for all four themes:** Paper (warm light), Mist (cool light), Graphite (neutral dark, the night default) and Midnight (deep blue dark), each checked for readable contrast.
+- **Lanes, by default:** the sections sit side by side, left to right, each a column of cards, on windows 960px wide or more. The lanes button in the top bar stacks them one under another instead, and your choice is remembered.
+- **Cards pack by height,** so a tall decision no longer leaves its row's other columns empty, and a card's three actions fit on one line.
+- **Phones:** the filter, theme and bell share one row, and the menus span the screen.
+
 ## 0.2.0
 
 **If you're updating from 0.1:** run `python3 server.py --setup`, then `python3 server.py --install` if you use the login item. The tab switcher moves out of the project folder and is rebuilt, so macOS asks you to allow *Claude Tab Switcher* under Accessibility once more, the next time you open a Terminal tab. Your settings and labels are copied over to the new folder automatically. You can then delete the old `Claude Tab Switcher.app` from the project folder and remove its old Accessibility entry.

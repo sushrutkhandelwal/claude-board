@@ -2,18 +2,25 @@ name: tests
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
-        python: ["3.9", "3.13"]
+        include:
+          - { os: macos-latest, python: "3.9" }
+          - { os: macos-latest, python: "3.13" }
+          - { os: ubuntu-latest, python: "3.13" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +38,12 @@ jobs:
           pathlib.Path("page.js").write_text(main)
           PY
           node --check page.js
+
+  linux-python-3-9:
+    # GitHub's Ubuntu runners no longer offer Python 3.9, the oldest version Claude Board supports.
+    runs-on: ubuntu-latest
+    container: python:3.9-slim
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests on Python 3.9
+        run: python -m unittest discover -s tests -v

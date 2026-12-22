@@ -14,7 +14,7 @@ With a dozen tabs open, nothing tells you which ones are waiting. You find out b
 
 Claude Board fixes the noticing:
 
-- **See everything at once.** Every session is a card, sorted into *Needs you*, *Working* and *New reply*. Twelve tabs become one glance.
+- **See everything at once.** Every session is a card in a lane: *Needs you*, *Working*, *New reply*. Twelve tabs become one glance.
 - **Answer without hunting.** A card shows the actual question and its options, so you can decide before you even switch.
 - **Jump straight there.** One click opens the exact tab in Terminal, iTerm2, WezTerm, kitty or tmux, or brings your editor forward, with the question waiting.
 - **Get told, don't check.** A desktop notification arrives when a session needs you, even with the page closed. Clicking it takes you to the tab.
@@ -23,7 +23,7 @@ The result: sessions spend less time waiting on you, and you spend less time bab
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/board-dark.png">
-  <img src="media/board-light.png" alt="The board: sessions that need you, with their questions and options, then the sessions that are working.">
+  <img src="media/board-light.png" alt="The board in lanes, left to right: sessions that need you with their questions and options, an older decision, the sessions working, and a new reply.">
 </picture>
 
 ### Why not just `claude agents`?
@@ -39,7 +39,7 @@ Claude Board is a community project, not made by or affiliated with Anthropic. I
 
 ## What you get
 
-- **A board of sessions,** grouped into *Needs you*, *Older, still waiting*, *Working*, *New reply* and *Idle*. It updates every few seconds without losing your place.
+- **A board of sessions** in lanes, left to right: *Needs you*, *Older, still waiting*, *Working*, *New reply* and *Idle*. It updates every few seconds without losing your place.
 - **The question on the card:** Claude's options when it asks with its question tool, the first lines of a plan waiting for approval, the command it wants to run. With the [optional CLAUDE.md snippet](#better-decision-cards), also which option Claude suggests and what happens if you do nothing.
 - **One click to the session** in Terminal, iTerm2, WezTerm, kitty and tmux. VS Code, Cursor, the Claude app and other apps are brought to the front.
 - **Notifications that arrive with the page closed,** only when a session needs you unless you ask for more. Clicking one opens that session. Mute any session that's too chatty.
@@ -183,6 +183,7 @@ If Open can't do everything, the card says what it did instead: for example, whe
 - **Decisions waiting more than a day** move to *Older, still waiting*. They stay visible but don't count in the tab's badge.
 - **Labels:** a colour tints the top of a project's cards, and an emoji goes before the title and into its notifications.
 - **Themes:** the half-circle button switches between Auto, Paper, Mist, Graphite and Midnight.
+- **Layout:** the sections sit side by side, left to right, as lanes of cards. The lanes button beside the theme button stacks them one under another instead. Below 960px wide they always stack.
 - **Sessions in temporary folders** (`/tmp`, `/var/folders`), such as throwaway sessions that scripts start, aren't shown. The header says how many are hidden; see `hide_folders` under [Settings](#settings).
 
 ## How it decides what needs you
